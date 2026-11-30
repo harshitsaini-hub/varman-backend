@@ -22,7 +22,7 @@ if is_postgres or is_mysql:
     engine_kwargs["pool_size"] = 5
     engine_kwargs["max_overflow"] = 10
     if is_mysql:
-        engine_kwargs["pool_recycle"] = 3600  # Prevent stale connections in MySQL
+        engine_kwargs["pool_recycle"] = 1800  # Prevent stale connections in MySQL
 
 engine = create_async_engine(
     settings.database_url,
@@ -65,28 +65,37 @@ async def init_db() -> None:
             
         # Seed default operator
         if settings.varman_admin_email and settings.varman_admin_password:
+            import os
             from app.auth import security
             from app.models.user import User
-            from sqlalchemy import select
+            from sqlalchemy import func, select
 
+            admin_email = settings.varman_admin_email.strip().lower()
             async with async_session() as session:
-                stmt = select(User).where(User.email == settings.varman_admin_email)
+                stmt = select(User).where(func.lower(User.email) == admin_email)
                 res = await session.execute(stmt)
-                if res.scalar_one_or_none() is None:
+                existing = res.scalar_one_or_none()
+                if existing is None:
                     logger.info("[STARTUP] Seeding default operator %s...", settings.varman_admin_display_name)
-                    hashed_pwd = security.get_password_hash(settings.varman_admin_password)
+                    hashed_pwd = await security.get_password_hash_async(settings.varman_admin_password)
                     default_user = User(
-                        email=settings.varman_admin_email,
+                        email=admin_email,
                         hashed_password=hashed_pwd,
-                        display_name=settings.varman_admin_display_name
+                        display_name=settings.varman_admin_display_name,
+                        vault_salt=os.urandom(32).hex(),
+                        is_active=True,
                     )
                     session.add(default_user)
                     await session.commit()
                     logger.info("[STARTUP] Seeding complete.")
+                elif not existing.vault_salt:
+                    existing.vault_salt = os.urandom(32).hex()
+                    await session.commit()
+                    logger.info("[STARTUP] Backfilled vault_salt for seeded operator.")
         else:
             logger.info("[STARTUP] Admin credentials not configured in environment. Skipping operator seeding.")
     except Exception:
         logger.exception(
-            "[STARTUP] Could not connect to PostgreSQL or initialize DB. "
+            "[STARTUP] Could not connect to or initialize database. "
             "DB-dependent routes will fail until the database is available."
         )

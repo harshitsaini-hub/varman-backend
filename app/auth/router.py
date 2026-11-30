@@ -23,6 +23,22 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def normalize_email(email: str) -> str:
+    """Trim whitespace and lowercase an email address consistently."""
+    return email.strip().lower()
+
+
+async def _find_user_by_email(db: AsyncSession, email: str) -> User | None:
+    """Look up user by normalized email with case-insensitive fallback for legacy rows."""
+    normalized = normalize_email(email)
+    stmt = select(User).where(User.email == normalized)
+    user = (await db.execute(stmt)).scalar_one_or_none()
+    if user is None:
+        stmt_ci = select(User).where(func.lower(User.email) == normalized)
+        user = (await db.execute(stmt_ci)).scalars().first()
+    return user
+
+
 def _ensure_utc(dt: datetime) -> datetime:
     """Ensure datetime has UTC timezone."""
     if dt.tzinfo is None:
@@ -41,26 +57,26 @@ async def register(
     user_in: schemas.UserCreate,
     db: AsyncSession = Depends(get_db)
 ):
-    """Register a new user atomically and return an access token and vault salt."""
-    # Check if email exists
-    stmt = select(User).where(User.email == user_in.email)
-    result = await db.execute(stmt)
-    if result.scalar_one_or_none() is not None:
+    """Register a new user atomically and return an access token, vault salt, and user profile."""
+    normalized_email = normalize_email(user_in.email)
+
+    # Check if email exists (case-insensitive)
+    if await _find_user_by_email(db, normalized_email) is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Email already registered",
         )
 
-    # Create new user
-    hashed_password = security.get_password_hash(user_in.password)
+    # Create new user (offload CPU-bound bcrypt hashing from event loop)
+    hashed_password = await security.get_password_hash_async(user_in.password)
     vault_salt = os.urandom(32).hex()
     new_user = User(
-        email=user_in.email,
+        email=normalized_email,
         hashed_password=hashed_password,
-        display_name=user_in.display_name,
+        display_name=user_in.display_name.strip(),
         vault_salt=vault_salt,
     )
-    
+
     db.add(new_user)
     try:
         await db.commit()
@@ -75,12 +91,13 @@ async def register(
         await db.rollback()
         logger.error("Failed to register user: %s", e)
         raise HTTPException(status_code=500, detail="Database error during registration")
-        
+
     access_token = security.create_access_token(subject=new_user.id)
     return {
         "access_token": access_token,
         "token_type": "bearer",
         "vault_salt": new_user.vault_salt,
+        "user": new_user,
     }
 
 
@@ -90,18 +107,25 @@ async def login(
     db: AsyncSession = Depends(get_db)
 ):
     """Login to get an access token. Uses OAuth2 password flow."""
-    # Find user by email (form_data.username is used for email in this flow)
-    stmt = select(User).where(User.email == form_data.username)
-    result = await db.execute(stmt)
-    user = result.scalar_one_or_none()
-    
-    if not user or not security.verify_password(form_data.password, user.hashed_password):
+    # Find user by normalized email (form_data.username carries email in OAuth2 flow)
+    user = await _find_user_by_email(db, form_data.username)
+
+    if not user:
+        # Equalize timing to avoid revealing whether an email is registered
+        await security.verify_password_async(form_data.password, security.get_dummy_password_hash())
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
-        
+
+    if not await security.verify_password_async(form_data.password, user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect email or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     if not user.is_active:
         raise HTTPException(status_code=400, detail="Inactive user")
 
@@ -112,7 +136,12 @@ async def login(
 
     # Generate token
     access_token = security.create_access_token(subject=user.id)
-    return {"access_token": access_token, "token_type": "bearer", "vault_salt": user.vault_salt}
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "vault_salt": user.vault_salt,
+        "user": user,
+    }
 
 
 def get_client_ip(request: Request) -> str:
@@ -144,13 +173,14 @@ async def request_password_reset(
 ):
     """Request a 6-digit password reset OTP with rate limiting."""
     client_ip = get_client_ip(request)
+    normalized_email = normalize_email(payload.email)
 
     now_utc = datetime.now(timezone.utc)
 
     # ── Rate Limit 1: 60-second cooldown per email ───────────────────────
     cooldown_cutoff = now_utc - timedelta(seconds=60)
     stmt_cd = select(PasswordResetOTP).where(
-        PasswordResetOTP.email == payload.email,
+        PasswordResetOTP.email == normalized_email,
         PasswordResetOTP.created_at >= cooldown_cutoff,
     )
     if (await db.execute(stmt_cd)).first() is not None:
@@ -162,7 +192,7 @@ async def request_password_reset(
     # ── Rate Limit 2: Max 3 requests per email per hour ──────────────────
     hour_cutoff = now_utc - timedelta(hours=1)
     stmt_hr_email = select(func.count()).select_from(PasswordResetOTP).where(
-        PasswordResetOTP.email == payload.email,
+        PasswordResetOTP.email == normalized_email,
         PasswordResetOTP.created_at >= hour_cutoff,
     )
     email_requests = (await db.execute(stmt_hr_email)).scalar() or 0
@@ -186,8 +216,7 @@ async def request_password_reset(
             )
 
     # ── Account Lookup ───────────────────────────────────────────────────
-    stmt_user = select(User).where(User.email == payload.email)
-    user = (await db.execute(stmt_user)).scalar_one_or_none()
+    user = await _find_user_by_email(db, normalized_email)
     if not user:
         if settings.reveal_unregistered_email:
             raise HTTPException(
@@ -203,7 +232,7 @@ async def request_password_reset(
 
     otp_record = PasswordResetOTP(
         user_id=user.id,
-        email=user.email,
+        email=normalized_email,
         request_ip=client_ip,
         otp_hash=otp_hash,
         expires_at=expires_at,
@@ -232,8 +261,7 @@ async def verify_otp(
 ):
     """Verify that the 6-digit OTP entered matches the active code sent to the email holder."""
     # Find user
-    stmt_user = select(User).where(User.email == payload.email)
-    user = (await db.execute(stmt_user)).scalar_one_or_none()
+    user = await _find_user_by_email(db, payload.email)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -312,8 +340,7 @@ async def reset_password(
 ):
     """Verify 6-digit OTP and reset account password."""
     # Find user
-    stmt_user = select(User).where(User.email == payload.email)
-    user = (await db.execute(stmt_user)).scalar_one_or_none()
+    user = await _find_user_by_email(db, payload.email)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -383,7 +410,7 @@ async def reset_password(
         )
 
     # Successful validation: update password & mark OTP used
-    user.hashed_password = security.get_password_hash(payload.new_password)
+    user.hashed_password = await security.get_password_hash_async(payload.new_password)
     otp_record.used_at = now_utc
     await db.commit()
 

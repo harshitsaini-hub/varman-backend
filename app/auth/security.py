@@ -1,6 +1,8 @@
+import asyncio
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Any
 
 from fastapi import Depends, HTTPException, status
@@ -20,6 +22,17 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
 
+def _get_jwt_secret() -> str:
+    """Return configured JWT secret or development fallback."""
+    return settings.jwt_secret or "change-this-to-a-long-random-string"
+
+
+@lru_cache(maxsize=1)
+def get_dummy_password_hash() -> str:
+    """Lazily compute a dummy bcrypt hash for timing-safe unknown-user login checks."""
+    return pwd_context.hash("varman-dummy-timing-guard")
+
+
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     return pwd_context.verify(plain_password, hashed_password)
 
@@ -28,17 +41,24 @@ def get_password_hash(password: str) -> str:
     return pwd_context.hash(password)
 
 
+async def verify_password_async(plain_password: str, hashed_password: str) -> bool:
+    """Verify a bcrypt password off the async event loop thread."""
+    return await asyncio.to_thread(verify_password, plain_password, hashed_password)
+
+
+async def get_password_hash_async(password: str) -> str:
+    """Hash a password with bcrypt off the async event loop thread."""
+    return await asyncio.to_thread(get_password_hash, password)
+
+
 def create_access_token(subject: str | Any, expires_delta: timedelta | None = None) -> str:
     if expires_delta:
         expire = datetime.now(timezone.utc) + expires_delta
     else:
         expire = datetime.now(timezone.utc) + timedelta(minutes=settings.access_token_expire_minutes)
-    
-    # Allow fallback for dev if secret is empty
-    secret = settings.jwt_secret or "change-this-to-a-long-random-string"
-    
+
     to_encode = {"exp": expire, "sub": str(subject)}
-    encoded_jwt = jwt.encode(to_encode, secret, algorithm=settings.jwt_algorithm)
+    encoded_jwt = jwt.encode(to_encode, _get_jwt_secret(), algorithm=settings.jwt_algorithm)
     return encoded_jwt
 
 
@@ -50,12 +70,9 @@ async def get_current_user(
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    
-    # Allow fallback for dev if secret is empty
-    secret = settings.jwt_secret or "change-this-to-a-long-random-string"
-    
+
     try:
-        payload = jwt.decode(token, secret, algorithms=[settings.jwt_algorithm])
+        payload = jwt.decode(token, _get_jwt_secret(), algorithms=[settings.jwt_algorithm])
         user_id: str = payload.get("sub") #type:ignore
         if user_id is None:
             raise credentials_exception

@@ -115,3 +115,47 @@ async def test_register_password_boundary_validation(client: AsyncClient):
     )
     assert res_name.status_code == 422
     assert "display_name" in res_name.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_login_case_insensitive_and_trimmed_returns_user(client: AsyncClient):
+    """Email normalization allows case-insensitive & trimmed login and returns user profile in token."""
+    reg = await client.post(
+        "/api/auth/register",
+        json={
+            "email": "  MixedCase.User@Example.com ",
+            "password": "securePassword123",
+            "display_name": "Case Test",
+        },
+    )
+    assert reg.status_code == 201
+    reg_data = reg.json()
+    assert reg_data["user"]["email"] == "mixedcase.user@example.com"
+    assert reg_data["user"]["display_name"] == "Case Test"
+
+    # Login with uppercase / whitespace must succeed
+    login_res = await client.post(
+        "/api/auth/login",
+        data={"username": "  MIXEDCASE.user@example.COM ", "password": "securePassword123"},
+    )
+    assert login_res.status_code == 200
+    login_data = login_res.json()
+    assert "access_token" in login_data
+    assert login_data["vault_salt"] == reg_data["vault_salt"]
+    assert login_data["user"]["email"] == "mixedcase.user@example.com"
+
+
+@pytest.mark.asyncio
+async def test_terminate_account_with_noload_images(client: AsyncClient, test_user, test_token: str):
+    """Deleting account works cleanly without lazy-loading errors on User.images."""
+    res = await client.delete(
+        "/api/auth/terminate-account",
+        headers={"Authorization": f"Bearer {test_token}"},
+    )
+    assert res.status_code == 204
+
+    login_after = await client.post(
+        "/api/auth/login",
+        data={"username": test_user.email, "password": "password123"},
+    )
+    assert login_after.status_code == 401

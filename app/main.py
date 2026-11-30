@@ -50,33 +50,34 @@ async def lifespan(app: FastAPI):
     try:
         async with async_session() as db:
             # 1. SQLite schema migration check for Phase 2/3 metadata columns
-            try:
-                res = await db.execute(text("PRAGMA table_info(protected_images)"))
-                cols = [row[1] for row in res.fetchall()]
-                if cols:
-                    col_defs = [
-                        ("mode", "VARCHAR(20) DEFAULT 'fast' NOT NULL"),
-                        ("requested_mode", "VARCHAR(20) DEFAULT 'fast' NOT NULL"),
-                        ("actual_mode", "VARCHAR(20) DEFAULT 'fast' NOT NULL"),
-                        ("fallback_occurred", "BOOLEAN DEFAULT 0 NOT NULL"),
-                        ("fallback_reason", "TEXT"),
-                        ("fallback_user_accepted", "BOOLEAN DEFAULT 0 NOT NULL"),
-                        ("engine_version", "VARCHAR(32) DEFAULT '4.0.0' NOT NULL"),
-                        ("processing_duration", "FLOAT"),
-                        ("eot_steps_executed", "INTEGER"),
-                        ("eps_budget", "FLOAT"),
-                        ("alpha_step", "FLOAT"),
-                        ("w_fn", "FLOAT"),
-                        ("mask_scale", "FLOAT"),
-                    ]
-                    for col_name, col_sql in col_defs:
-                        if col_name not in cols:
-                            logger.info("[STARTUP] Adding missing '%s' column to protected_images table...", col_name)
-                            await db.execute(text(f"ALTER TABLE protected_images ADD COLUMN {col_name} {col_sql}"))
-                            await db.commit()
-                            logger.info("[STARTUP] '%s' column successfully added.", col_name)
-            except Exception as e:
-                logger.warning("[STARTUP] Schema migration check notice: %s", e)
+            if settings.database_url.startswith("sqlite"):
+                try:
+                    res = await db.execute(text("PRAGMA table_info(protected_images)"))
+                    cols = [row[1] for row in res.fetchall()]
+                    if cols:
+                        col_defs = [
+                            ("mode", "VARCHAR(20) DEFAULT 'fast' NOT NULL"),
+                            ("requested_mode", "VARCHAR(20) DEFAULT 'fast' NOT NULL"),
+                            ("actual_mode", "VARCHAR(20) DEFAULT 'fast' NOT NULL"),
+                            ("fallback_occurred", "BOOLEAN DEFAULT 0 NOT NULL"),
+                            ("fallback_reason", "TEXT"),
+                            ("fallback_user_accepted", "BOOLEAN DEFAULT 0 NOT NULL"),
+                            ("engine_version", "VARCHAR(32) DEFAULT '4.0.0' NOT NULL"),
+                            ("processing_duration", "FLOAT"),
+                            ("eot_steps_executed", "INTEGER"),
+                            ("eps_budget", "FLOAT"),
+                            ("alpha_step", "FLOAT"),
+                            ("w_fn", "FLOAT"),
+                            ("mask_scale", "FLOAT"),
+                        ]
+                        for col_name, col_sql in col_defs:
+                            if col_name not in cols:
+                                logger.info("[STARTUP] Adding missing '%s' column to protected_images table...", col_name)
+                                await db.execute(text(f"ALTER TABLE protected_images ADD COLUMN {col_name} {col_sql}"))
+                                await db.commit()
+                                logger.info("[STARTUP] '%s' column successfully added.", col_name)
+                except Exception as e:
+                    logger.warning("[STARTUP] Schema migration check notice: %s", e)
 
             # 2. Cleanup orphaned in-flight tasks from prior server restarts
             try:

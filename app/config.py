@@ -5,15 +5,19 @@ from typing import Any
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+_BACKEND_ROOT = Path(__file__).resolve().parent.parent
+_DEFAULT_ENV_FILE = str(_BACKEND_ROOT / ".env") if (_BACKEND_ROOT / ".env").is_file() else ".env"
+
+
 class Settings(BaseSettings):
     """Single source of truth for all Varman configuration.
 
-    Values are loaded from environment variables first, then from a ``.env``
-    file sitting next to this module (or in the working directory).
+    Values are loaded from environment variables first, then from the ``.env``
+    file in the backend root (or in the current working directory).
     """
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=_DEFAULT_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -68,7 +72,7 @@ class Settings(BaseSettings):
     ssim_min_threshold: float = 0.90
 
     # ── CORS ───────────────────────────────────────────────────────────────
-    cors_origins: str = "http://localhost:5173"
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000,https://varman-frontend.vercel.app"
 
     # ── Derived helpers (not env-driven) ───────────────────────────────────
 

@@ -1,20 +1,14 @@
 import uuid
 from pydantic import BaseModel, EmailStr, Field
 
-class Token(BaseModel):
-    access_token: str
-    token_type: str
-    vault_salt: str = ""
-
-class TokenData(BaseModel):
-    user_id: str | None = None
-
 class UserBase(BaseModel):
     email: EmailStr
     display_name: str = Field(default="", max_length=100)
 
+
 class UserCreate(UserBase):
     password: str = Field(min_length=8, max_length=72)
+
 
 class UserResponse(UserBase):
     id: uuid.UUID
@@ -24,6 +18,17 @@ class UserResponse(UserBase):
     model_config = {
         "from_attributes": True
     }
+
+
+class Token(BaseModel):
+    access_token: str
+    token_type: str
+    vault_salt: str = ""
+    user: UserResponse | None = None
+
+
+class TokenData(BaseModel):
+    user_id: str | None = None
 
 
 class ForgotPasswordRequest(BaseModel):

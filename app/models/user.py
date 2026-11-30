@@ -39,7 +39,8 @@ class User(Base):
     images: Mapped[list["ProtectedImage"]] = relationship(  # noqa: F821
         back_populates="user",
         cascade="all, delete-orphan",
-        lazy="selectin",
+        lazy="noload",
+        passive_deletes=True,
     )
 
     def __repr__(self) -> str:
