@@ -60,6 +60,16 @@ def _user_storage_dir(user_id: uuid.UUID) -> str:
     return path
 
 
+def _cleanup_original_file(original_path: Optional[str]) -> None:
+    """Delete an unperturbed original upload from disk if it still exists."""
+    if original_path and os.path.exists(original_path):
+        try:
+            os.remove(original_path)
+            logger.info("[Vault] Deleted original: %s", original_path)
+        except OSError:
+            logger.warning("[Vault] Failed to delete original: %s", original_path)
+
+
 async def _run_protection_task(
     image_id: uuid.UUID,
     original_path: str,
@@ -122,9 +132,11 @@ async def _run_protection_task(
                     stmt = select(ProtectedImage).where(ProtectedImage.id == image_id)
                     result = await db.execute(stmt)
                     img = result.scalar_one_or_none()
-                    if img and img.status != "cancelled":
-                        img.status = "failed"
-                        img.error_message = f"Job processing timeout exceeded ({int(timeout_sec)}s limit)"
+                    if img:
+                        img.original_path = None  # type: ignore
+                        if img.status != "cancelled":
+                            img.status = "failed"
+                            img.error_message = f"Job processing timeout exceeded ({int(timeout_sec)}s limit)"
                         await db.commit()
                 return
             except TaskCancelledException as exc:
@@ -136,6 +148,7 @@ async def _run_protection_task(
                     if img:
                         img.status = "cancelled"
                         img.error_message = "Task cancelled by user"
+                        img.original_path = None  # type: ignore
                         await db.commit()
                 return
             except Exception as exc:
@@ -144,9 +157,11 @@ async def _run_protection_task(
                     stmt = select(ProtectedImage).where(ProtectedImage.id == image_id)
                     result = await db.execute(stmt)
                     img = result.scalar_one_or_none()
-                    if img and img.status != "cancelled":
-                        img.status = "failed"
-                        img.error_message = str(exc)[:MAX_ERROR_MESSAGE_LENGTH]
+                    if img:
+                        img.original_path = None  # type: ignore
+                        if img.status != "cancelled":
+                            img.status = "failed"
+                            img.error_message = str(exc)[:MAX_ERROR_MESSAGE_LENGTH]
                         await db.commit()
                 return
 
@@ -192,15 +207,11 @@ async def _run_protection_task(
                     await db.commit()
 
             # Clean up original upload
-            if os.path.exists(original_path):
-                try:
-                    os.remove(original_path)
-                    logger.info("[Vault] Deleted original: %s", original_path)
-                except OSError:
-                    logger.warning("[Vault] Failed to delete original: %s", original_path)
+            _cleanup_original_file(original_path)
 
             logger.info("Protection complete for %s (Mode: %s) in %dms", image_id, mode, elapsed_ms)
     finally:
+        _cleanup_original_file(original_path)
         _cancel_events.pop(image_id, None)
 
 
@@ -387,6 +398,8 @@ async def cancel_protection_task(
         return {"message": f"Task is already {img.status}", "status": img.status}
 
     if img.status == "pending":
+        _cleanup_original_file(img.original_path)
+        img.original_path = None  # type: ignore
         img.status = "cancelled"
         img.error_message = "Cancelled by user"
         await db.commit()
