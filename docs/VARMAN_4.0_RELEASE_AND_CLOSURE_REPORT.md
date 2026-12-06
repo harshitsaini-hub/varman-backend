@@ -204,7 +204,7 @@ The requested Phase 2/3 architectural, governance, and UI gating features have b
 * **v4.0.0 Baseline Automated Test Suite:** 76 passed in 26.12s on `v4.0.0` (`6fc0948`); live Space `app/` at `4637cda` was verified byte-identical to `v4.0.0` backend `app/`.
 * **Manual End-to-End Verification:** Verified across CPU Space and local GPU.
 * **v4.0.0 Baseline Frontend Production Build:** Vite build passed in 382ms with 0 errors.
-* **Post-v4.0.0 Maintenance (`main`):** Added upload cleanup, idempotency, log-redaction, documentation, and frontend truthfulness/audit fixes (82 backend tests passing on CUDA; `main` `app/` is ahead of HF Space `4637cda` pending separate Space deploy approval).
+* **Post-v4.0.0 Maintenance (`main`):** Added upload cleanup, idempotency, log-redaction, documentation, and frontend truthfulness/audit fixes (82 backend tests passing on CUDA; `main` `app/` is ahead of HF Space `179dfd0` pending separate Space deploy approval).
 
 ---
 
