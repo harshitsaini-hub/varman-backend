@@ -10,14 +10,14 @@
 
 ## Executive Summary
 
-This report establishes the verified status of the **Varman 4.0 Release Candidate 1 (RC1)**. It reconciles the discrepancy audit across implementation provenance, biometric formulations, empirical LFW benchmark validation, and deployment gating.
+This report establishes the verified status of the **Varman 4.0.0** production release. It reconciles the discrepancy audit across implementation provenance, biometric formulations, empirical LFW benchmark validation, and deployment gating.
 
 Key conclusions:
 1. **Authoritative F5 Parameters:** Shipped production code ([`app/protection/paste_aware_engine.py`](../app/protection/paste_aware_engine.py#L131-L141)) implements the authoritative **25-step, $\text{scale}=1.15$, $\alpha=\frac{8/255}{7}$, $48\times 57$ radii, $w_{\text{fn}}=1.0$** configuration. Errant text in earlier drafts mentioning 10 steps, $\alpha=1.5/255$, and $\text{scale}=1.25$ is formally retracted.
 2. **Empirical 150-Pair LFW Benchmark Verification:** The production engine was evaluated through the research evaluator on the exact 150 LFW genuine pairs at real JPEG $Q=50$ under 1% FAR. The production engine achieved a **43.97% 4-model mean evasion flip rate** (vs. research **45.73%**) and **37.47% held-out evasion** (vs. research **39.23%**), confirming empirical parity within a minor $1.76\%$ variance ($~2-3$ pairs).
 3. **Biometric Metrics & Thresholds:** Verification decisions are strictly governed by **Cosine Similarity** ($\text{sim}(u, v) \in [-1, 1]$), where evasion occurs if and only if $\text{sim}(u_{\text{adv}}, v) < \tau$. All threshold values are reconciled to primary calibration records. The unverified real-photo evasion table has been removed.
 4. **JPEG Block Alignment Limitation:** For images $>512\times 512$, the bounded context crop coordinates are unaligned to multiples of 8, causing an $8\times 8$ block phase shift. The claim that "100% of JPEG block dynamics are preserved" is retracted.
-5. **Deployment & Gating Verification:** The backend GPU capability gate, cached probe, fail-closed UI, and 409 consent fallback workflow have been implemented, tested, and manually verified. Backend deployment to Hugging Face Space is approved; frontend deployment remains gated until live Space backend verification is complete.
+5. **Deployment & Gating Verification:** The backend GPU capability gate, cached probe, fail-closed UI, and 409 consent fallback workflow have been implemented, tested, and verified live on both the Hugging Face Space backend (`4637cda`) and the Vercel frontend (`1f5f03a` / `v4.0.0`).
 
 ---
 
@@ -193,18 +193,18 @@ The requested Phase 2/3 architectural, governance, and UI gating features have b
 ## 8. Release Status & Verdict
 
 * **Release Verdict:** **RELEASED — PROJECT CLOSED (₹0 / $0.00 Configuration)**
-* **Release Mapping Matrix:**
+* **v4.0.0 Release Mapping Matrix (Tagged Snapshot):**
 
-| Component | Target Environment | Branch | HEAD Commit | Annotated Release Tag | Live Deployment URL / State | Working Tree |
+| Component | Target Environment | Branch | Release Commit | Annotated Release Tag | Live Deployment URL / State | Working Tree |
 | :--- | :--- | :---: | :---: | :---: | :--- | :---: |
 | **Varman Backend** | GitHub / Container Base | `main` | `6fc0948` | `v4.0.0` | `https://github.com/harshitsaini-hub/varman-backend.git` | Clean |
 | **Varman Frontend** | Vercel Edge CDN | `main` | `1f5f03a` | `v4.0.0` | `https://varman-frontend.vercel.app/` | Clean |
 | **HF Deploy Space** | Hugging Face Docker (`cpu-basic`) | `main` | `4637cda` | *(Release Commit)* | `https://shadowkagenou-varman.hf.space/` | Clean |
 
-* **Automated Test Suite:** 76 passed in 26.12s (100% pass rate on `main`).
+* **v4.0.0 Baseline Automated Test Suite:** 76 passed in 26.12s on `v4.0.0` (`6fc0948`); live Space `app/` at `4637cda` was verified byte-identical to `v4.0.0` backend `app/`.
 * **Manual End-to-End Verification:** Verified across CPU Space and local GPU.
-* **Frontend Production Build:** Vite build passed in 382ms with 0 errors.
-* **Live Deployment Parity:** Confirmed live Space `app/` is byte-identical to `v4.0.0` backend `app/`.
+* **v4.0.0 Baseline Frontend Production Build:** Vite build passed in 382ms with 0 errors.
+* **Post-v4.0.0 Maintenance (`main`):** Added upload cleanup, idempotency, log-redaction, documentation, and frontend truthfulness/audit fixes (82 backend tests passing on CUDA; `main` `app/` is ahead of HF Space `4637cda` pending separate Space deploy approval).
 
 ---
 

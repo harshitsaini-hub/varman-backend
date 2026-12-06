@@ -27,7 +27,7 @@ This report provides the final, authoritative evidence reconciliation for **Proj
 | **2. Process Shutdown & Resource Teardown** | **PASS (RESOLVED & VERIFIED)** | Test engine connection pools (`test_engine` and `app.database.engine`) are explicitly disposed of in `tests/conftest.py` using `try/finally` blocks. This terminates background `aiosqlite` worker threads, enabling all tests to exit naturally with genuine exit code 0 under standard `pytest.exe` (no `os._exit()` workaround). |
 | **3. Production Deployment Verification** | **PASS (LIVE VERIFIED)** | Cloud Space `ShadowKagenou/Varman` ([`https://shadowkagenou-varman.hf.space`](https://shadowkagenou-varman.hf.space)) is running live on commit `9afdbeb` (backend commit `55f6cc6`). Live verified: `GET /` (HTTP 200), `GET /health` (HTTP 200), `/verify-otp` in OpenAPI, controlled user register/login/me, and unauthenticated boundary guards. |
 | **4. Security Verification Status** | **PASS (UNCONDITIONALLY RESOLVED)** | **SEC-FINDING-001 is FULLY RESOLVED & VERIFIED IN PRODUCTION.** `REVEAL_UNREGISTERED_EMAIL=False` is active in the deployed container. `/request` returns generic HTTP 200 for unknown emails; `/verify-otp` and `/reset` return identical HTTP 400 responses across all unauthenticated states. Account enumeration is completely blocked across all three endpoints. |
-| **5. Model Path & Asset Verification** | **PASS (RECONCILED)** | Filesystem provenance verified: Active PyTorch surrogate backbones are located in the user cache (`C:\Users\ASUS F17\.cache\varman\arcface_r50_backbone.pth` [166.59 MB] and `C:\Users\ASUS F17\.cache\torch\checkpoints\20180402-114759-vggface2.pt` [106.71 MB]). Backend `weights/` contains YuNet ONNX (0.22 MB), while `models/` contains all 4 evaluation ONNX models (216.42 MB total). |
+| **5. Model Path & Asset Verification** | **PASS (RECONCILED)** | Filesystem provenance verified: Active PyTorch surrogate backbones are located in the user cache (`~/.cache/varman/arcface_r50_backbone.pth` [166.59 MB] and `~/.cache/torch/checkpoints/20180402-114759-vggface2.pt` [106.71 MB]). Backend `weights/` contains YuNet ONNX (0.22 MB), while `models/` contains all 4 evaluation ONNX models (216.42 MB total). |
 | **6. Documentation & Monograph Validation** | **PASS (VERIFIED & SYNCHRONIZED)** | The 107-page publication monograph `About_Varman.pdf` passed all 11 automated validation gates (0 blank pages, 17 TOC bookmarks, all calibrated thresholds, master metrics, and zero secrets) and visual page inspection. Both Desktop and Backend Docs copies match identically (`SHA-256: 3480c176dbaa3aa7b618b58956001861c50eb6db9e7556d41c38d77f24e33048`). |
 | **OVERALL PROJECT READINESS** | **FULL SIGN-OFF (COMPLETE & VERIFIED)** | **All functional, security, deployment, teardown, and documentation quality gates are 100% satisfied. Project Varman is officially and unconditionally signed off.** |
 
@@ -118,8 +118,8 @@ Both anti-enumeration regression tests pass:
 ## 5. Model Path & Weights Provenance Reconciliation
 
 All physical model assets verified on disk:
-- **PyTorch ArcFace Backbone:** `C:\Users\ASUS F17\.cache\varman\arcface_r50_backbone.pth` (174,680,546 bytes / 166.59 MB)
-- **PyTorch FaceNet VGGFace2:** `C:\Users\ASUS F17\.cache\torch\checkpoints\20180402-114759-vggface2.pt` (111,898,327 bytes / 106.71 MB)
+- **PyTorch ArcFace Backbone:** `~/.cache/varman/arcface_r50_backbone.pth` (174,680,546 bytes / 166.59 MB)
+- **PyTorch FaceNet VGGFace2:** `~/.cache/torch/checkpoints/20180402-114759-vggface2.pt` (111,898,327 bytes / 106.71 MB)
 - **YuNet Face Detector:** `Varman-backend/weights/face_detection_yunet_2023mar.onnx` (232,589 bytes / 0.22 MB)
 - **4 Evaluation ONNX Models:** `Varman-backend/models/` (216.42 MB total)
 
@@ -127,8 +127,8 @@ All physical model assets verified on disk:
 
 ## 6. Monograph Deliverable Validation (`About_Varman.pdf`)
 
-- **Desktop Target:** `C:\Users\ASUS F17\OneDrive\Desktop\About_Varman.pdf`
-- **Backend Docs Target:** `D:\JavaProjects\Varman\Varman-backend\docs\About_Varman.pdf`
+- **Local Operator Copy:** `<Desktop>/About_Varman.pdf`
+- **Backend Docs Target:** `Varman-backend/docs/About_Varman.pdf`
 - **Byte Count:** 2,948,274 bytes (2.81 MB)
 - **Page Count:** Exactly 107 pages | **Bookmarks:** 17
 - **Checksum:** `SHA-256: 3480c176dbaa3aa7b618b58956001861c50eb6db9e7556d41c38d77f24e33048` (byte-for-byte identical across both copies)

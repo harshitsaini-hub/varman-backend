@@ -13,6 +13,6 @@
 
 ## Production & Deployment Reference
 
-- **Default API Engine:** The deployed FastAPI service (`/images/protect`) defaults to the fast CPU-based `"Balanced"` engine (`warp_scale=0.015`, `dct_strength=10.0`).
-- **F5 & Strong Mode Engine:** Strong PGD protection (`mode="strong"`, preset `"F5"`) requires a CUDA-capable GPU (`torch.cuda.is_available()`) and local surrogate weights cached at `~/.cache/varman/arcface_r50_backbone.pth`.
-- **API Boundary:** The `"F5"` preset is research-validated and not selectable through the `/images/protect` web endpoint.
+- **Default API Engine:** On CPU-only hosts, `/api/images/protect` defaults to Fast Mode (`"Balanced"`, `warp_scale=0.015`, `dct_strength=10.0`).
+- **Hard Mode & F5 Engine:** Hard Mode (`mode="hard"`, `preset_name="F5"`) executes iterative EOT-PGD (`PasteAwareProtectionEngine`) and requires a CUDA-capable GPU (`torch.cuda.is_available()`) with local surrogate weights cached at `~/.cache/varman/arcface_r50_backbone.pth`.
+- **Consent Gating:** On CPU-only servers, `mode="hard"` returns `HTTP 409 Conflict` unless `allow_cpu_fallback=true` is passed.

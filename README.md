@@ -49,9 +49,9 @@ Varman is a research-grade adversarial protection engine designed to safeguard p
 
 ## 3. Evaluation Setup & Verification Models
 
-Evaluation follows the standard 1:1 verification paradigm on the Labeled Faces in the Wild (LFW) dataset. All similarity scores use the Cosine Distance metric:
-$$D_C(u, v) = 1.0 - \frac{u \cdot v}{\|u\|_2 \|v\|_2}$$
-A pair is matched as the same identity if $D_C(u, v) \le \tau$. Adversarial evasion (protection success) is achieved when $D_C(u_{adv}, v) > \tau$.
+Evaluation follows the standard 1:1 verification paradigm on the Labeled Faces in the Wild (LFW) dataset. All similarity scores use the **Cosine Similarity** metric on $L_2$-normalized embeddings:
+$$\text{sim}(u, v) = \frac{u \cdot v}{\|u\|_2 \|v\|_2} \in [-1.0, +1.0]$$
+A pair is matched as the same identity if $\text{sim}(u, v) \ge \tau$. Adversarial evasion (protection success) is achieved when $\text{sim}(u_{\text{adv}}, v) < \tau$.
 
 Thresholds are strictly calibrated to enforce a **1.00% False Accept Rate (FAR)** against negative pairs:
 
@@ -84,20 +84,19 @@ Summary of multi-quality protection rates (150 LFW pairs) and human conspicuity 
 Preset `F5` provides the optimal balance between facial verification evasion and visual artifacting:
 - **Perturbation Bound ($\varepsilon$):** $8 / 255 \approx 0.03137$
 - **Mask Scale Factor:** `1.15` (covers core facial geometry while feathering into jawline and hairline)
-- **PGD Step Size ($\alpha$):** $1.5 / 255 \approx 0.00588$
-- **Iterations ($N$):** 20 steps
-- **EOT Transforms:** Affine jittering ($\pm 2^\circ$, $\pm 2\%$ scale), brightness jittering ($\pm 5\%$), differentiable JPEG simulation.
+- **PGD Step Size ($\alpha$):** $(8 / 255) / 7 \approx 0.00448$
+- **Iterations ($N$):** 25 steps
+- **Surrogate Weighting:** $1.0 \times \mathcal{L}_{\text{ArcFace}} + 1.0 \times \mathcal{L}_{\text{FaceNet}}$ ($w_{\text{fn}} = 1.0$)
+- **EOT Transforms:** Online landmark jittering, straight-through 8-bit quantization, differentiable JPEG simulation ($Q \in [50, 95]$).
 
 ```python
-from app.presets import get_preset_config
-from app.engine.protection import AdversarialProtectionEngine
+from app.protection.paste_aware_engine import PasteAwareProtectionEngine
+from app.protection.protection_engine import ProtectionEngine
 
-# Load the authoritative balanced preset
-config = get_preset_config("F5")
-engine = AdversarialProtectionEngine(config)
-
-# Apply protection to an input RGB image
-protected_image = engine.protect(source_image_bgr)
+# Detect 5-point YuNet landmarks and run Hard Mode (F5) on CUDA GPU
+faces = ProtectionEngine().detect_faces(source_image_bgr)
+engine = PasteAwareProtectionEngine()
+protected_image, meta = engine.protect_image(source_image_bgr, faces)
 ```
 
 ---
@@ -131,9 +130,9 @@ API Documentation will be available at `http://localhost:8000/docs`.
 
 > [!IMPORTANT]
 > **Deployment Note:**
-> - **Default API Engine:** The deployed FastAPI service (`/images/protect`) defaults to the fast CPU-based `"Balanced"` engine (`warp_scale=0.015`, `dct_strength=10.0`).
-> - **Strong GPU Mode & F5 Preset:** Strong mode and the recommended `"F5"` preset execute iterative EOT-PGD and require a CUDA-capable GPU (`torch.cuda.is_available()`) along with locally cached surrogate weights (`~/.cache/varman/arcface_r50_backbone.pth`).
-> - **API Boundary:** The `"F5"` preset is research-validated and evaluated via benchmark suites, but is **not** selectable through the `/images/protect` web endpoint.
+> - **Default API Engine:** On CPU-only hosts, `/api/images/protect` defaults to Fast Mode (`"Balanced"`, `warp_scale=0.015`, `dct_strength=10.0`). On GPU hosts, `/api/capabilities` advertises Hard Mode (`"F5"`).
+> - **Hard GPU Mode & F5 Preset:** Hard Mode (`mode="hard"`, `preset_name="F5"`) executes iterative EOT-PGD (`PasteAwareProtectionEngine`) and requires a CUDA-capable GPU (`torch.cuda.is_available()`) along with locally cached surrogate weights (`~/.cache/varman/arcface_r50_backbone.pth`).
+> - **Server-Enforced 409 Consent:** Requesting `mode="hard"` with `preset_name="F5"` on a CPU-only server returns `HTTP 409 Conflict` unless `allow_cpu_fallback=true` is explicitly supplied.
 
 > [!NOTE]
 > **Security & Privacy Note:**
@@ -189,7 +188,7 @@ Built strictly from verified repository configurations, package manifests (`requ
   - FaceNet: `InceptionResnetV1` (CASIA-WebFace pretrained via `facenet-pytorch`).
   - ArcFace: `ResNet-50` (`w600k_r50` backbone via ONNX Runtime 1.18+).
   - MobileFaceNet & SFace: Held-out evaluation backbones.
-- **Face Localization & Alignment:** MTCNN landmark detection with affine warping to canonical $112 \times 112$ geometry.
+- **Face Localization & Alignment:** YuNet ONNX 5-point landmark detection (`weights/face_detection_yunet_2023mar.onnx`) with partial affine alignment (`app/protection/face_aligner.py`) to canonical $112 \times 112$ geometry.
 - **Compositing:** Smooth elliptical feathering and paste-aware gradient masking.
 - **Evaluation Metrics:** Scikit-learn, Scikit-image (SSIM Definition B, PSNR).
 

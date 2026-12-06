@@ -1,6 +1,6 @@
 # Varman 4.0 — Security & Privacy Architecture Review
 
-This document provides a formal security, privacy, and data-protection audit for **Varman 4.0** (Release Candidate 1).
+This document provides a formal security, privacy, and data-protection audit for **Varman 4.0**.
 
 ---
 
