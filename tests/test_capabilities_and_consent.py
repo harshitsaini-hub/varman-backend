@@ -218,3 +218,29 @@ async def test_status_endpoint_returns_all_metadata_fields(
     assert data["mask_scale"] == 1.15
     assert data["processing_time_ms"] == 1950
     assert data["processing_duration"] == 1.95
+
+
+@pytest.mark.asyncio
+async def test_startup_logs_omit_database_url_and_admin_email(caplog):
+    """Startup logging must not expose full database URL credentials or admin email."""
+    import logging
+    from unittest.mock import AsyncMock
+    from app.main import app, lifespan, settings as app_settings
+
+    caplog.set_level(logging.INFO, logger="varman")
+    caplog.clear()
+
+    secret_db = "postgresql+asyncpg://dbuser:SuperSecretDbPassword99@db.example.com:5432/varman"
+    secret_email = "private-operator@example.com"
+
+    with patch.object(app_settings, "database_url", secret_db), \
+         patch.object(app_settings, "varman_admin_email", secret_email), \
+         patch("app.main.init_db", new_callable=AsyncMock), \
+         patch("app.protection.gpu_probe.probe_gpu_available", return_value=False):
+        async with lifespan(app):
+            pass
+
+    assert "SuperSecretDbPassword99" not in caplog.text
+    assert secret_db not in caplog.text
+    assert secret_email not in caplog.text
+    assert "Configured database backend: postgresql+asyncpg" in caplog.text
