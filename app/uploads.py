@@ -92,12 +92,13 @@ def get_image_dimensions(path: str) -> tuple[int, int]:
     """Return (width, height) of the image at *path*, enforcing maximum resolution limits."""
     with Image.open(path) as img:
         w, h = img.size
-        if w > MAX_IMAGE_DIMENSION or h > MAX_IMAGE_DIMENSION or (w * h) > MAX_IMAGE_PIXELS:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Image dimensions ({w}x{h}) exceed maximum allowed resolution ({MAX_IMAGE_DIMENSION}x{MAX_IMAGE_DIMENSION} pixels).",
-            )
-        return (w, h)
+    if w > MAX_IMAGE_DIMENSION or h > MAX_IMAGE_DIMENSION or (w * h) > MAX_IMAGE_PIXELS:
+        _safe_delete(path)
+        raise HTTPException(
+            status_code=400,
+            detail=f"Image dimensions ({w}x{h}) exceed maximum allowed resolution ({MAX_IMAGE_DIMENSION}x{MAX_IMAGE_DIMENSION} pixels).",
+        )
+    return (w, h)
 
 
 # ── Internal helpers ───────────────────────────────────────────────────────

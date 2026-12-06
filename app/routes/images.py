@@ -285,6 +285,9 @@ async def protect_images(
 
     user_dir = _user_storage_dir(current_user.id)
     created: list[ProtectedImage] = []
+    saved_original_paths: list[str] = []
+    reserved_slots = len(files)
+    committed = False
 
     try:
         for file in files:
@@ -295,6 +298,7 @@ async def protect_images(
 
             # Stream to disk with limits
             await save_upload_with_limits(file, original_path)
+            saved_original_paths.append(original_path)
 
             width, height = get_image_dimensions(original_path)
             file_size = os.path.getsize(original_path)
@@ -312,11 +316,12 @@ async def protect_images(
             existing_task = dup_res.scalars().first()
             if existing_task:
                 logger.info("Idempotent hit: returning existing in-flight task %s", existing_task.id)
-                if os.path.exists(original_path):
-                    os.remove(original_path)
+                _cleanup_original_file(original_path)
+                saved_original_paths.pop()
                 async with _queue_lock:
                     if _pending_jobs_count > 0:
                         _pending_jobs_count -= 1
+                reserved_slots -= 1
                 created.append(existing_task)
                 continue
 
@@ -347,6 +352,7 @@ async def protect_images(
             created.append(record)
 
         await db.commit()
+        committed = True
         for r in created:
             await db.refresh(r)
 
@@ -370,10 +376,14 @@ async def protect_images(
 
         return created
     except Exception:
-        # Revert queue counter on upload error
-        async with _queue_lock:
-            if _pending_jobs_count >= len(files):
-                _pending_jobs_count -= len(files)
+        if not committed:
+            for path in saved_original_paths:
+                _cleanup_original_file(path)
+            await db.rollback()
+        # Revert remaining queue slots reserved by this request
+        if reserved_slots > 0:
+            async with _queue_lock:
+                _pending_jobs_count = max(0, _pending_jobs_count - reserved_slots)
         raise
 
 

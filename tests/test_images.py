@@ -102,3 +102,47 @@ async def test_failed_protection_purges_original_file(client: AsyncClient, db, t
         # Original uploaded file must NOT remain on disk
         remaining_originals = list(tmp_path.rglob("*_original.*"))
         assert remaining_originals == []
+
+
+@pytest.mark.asyncio
+async def test_oversized_and_partial_batch_upload_unlinks_originals_and_restores_queue(
+    client: AsyncClient, test_token: str, tmp_path
+):
+    """Rejecting >4096px upload or failing mid-batch must unlink all saved originals and restore queue depth."""
+    import app.routes.images as img_routes
+
+    async with img_routes._queue_lock:
+        img_routes._pending_jobs_count = 0
+
+    big_buf = io.BytesIO()
+    Image.new("RGB", (4100, 4100), color="red").save(big_buf, format="PNG")
+    big_bytes = big_buf.getvalue()
+
+    small_buf = io.BytesIO()
+    Image.new("RGB", (100, 100), color="green").save(small_buf, format="JPEG")
+    small_bytes = small_buf.getvalue()
+
+    with patch("app.routes.images.settings.storage_dir", str(tmp_path)):
+        # 1. Single oversized upload
+        res1 = await client.post(
+            "/api/images/protect",
+            headers={"Authorization": f"Bearer {test_token}"},
+            files=[("files", ("too_big.png", big_bytes, "image/png"))],
+        )
+        assert res1.status_code == 400
+        assert "exceed maximum allowed resolution" in res1.json()["detail"]
+        assert list(tmp_path.rglob("*_original.*")) == []
+        assert img_routes._pending_jobs_count == 0
+
+        # 2. Mixed batch where second file exceeds limit
+        res2 = await client.post(
+            "/api/images/protect",
+            headers={"Authorization": f"Bearer {test_token}"},
+            files=[
+                ("files", ("first_valid.jpg", small_bytes, "image/jpeg")),
+                ("files", ("second_big.png", big_bytes, "image/png")),
+            ],
+        )
+        assert res2.status_code == 400
+        assert list(tmp_path.rglob("*_original.*")) == []
+        assert img_routes._pending_jobs_count == 0
