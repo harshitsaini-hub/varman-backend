@@ -285,6 +285,7 @@ async def protect_images(
 
     user_dir = _user_storage_dir(current_user.id)
     created: list[ProtectedImage] = []
+    new_records: list[ProtectedImage] = []
     saved_original_paths: list[str] = []
     reserved_slots = len(files)
     committed = False
@@ -350,14 +351,16 @@ async def protect_images(
             )
             db.add(record)
             created.append(record)
+            new_records.append(record)
 
-        await db.commit()
+        if new_records:
+            await db.commit()
         committed = True
-        for r in created:
+        for r in new_records:
             await db.refresh(r)
 
-        # Launch background tasks
-        for record in created:
+        # Launch background tasks only for newly queued records (not idempotent hits)
+        for record in new_records:
             if record.status == "pending":
                 cancel_ev = threading.Event()
                 _cancel_events[record.id] = cancel_ev

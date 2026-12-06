@@ -146,3 +146,54 @@ async def test_oversized_and_partial_batch_upload_unlinks_originals_and_restores
         assert res2.status_code == 400
         assert list(tmp_path.rglob("*_original.*")) == []
         assert img_routes._pending_jobs_count == 0
+
+
+@pytest.mark.asyncio
+async def test_idempotent_pending_submission_does_not_spawn_duplicate_task(
+    client: AsyncClient, test_token: str, tmp_path
+):
+    """Submitting an identical file while still pending returns the existing record without launching a second worker."""
+    import app.routes.images as img_routes
+
+    async with img_routes._queue_lock:
+        img_routes._pending_jobs_count = 0
+
+    img_buf = io.BytesIO()
+    Image.new("RGB", (100, 100), color="purple").save(img_buf, format="JPEG")
+    img_bytes = img_buf.getvalue()
+
+    launched_ids: list[str] = []
+
+    async def fake_run_task(*, image_id, **kwargs):
+        launched_ids.append(str(image_id))
+
+    with patch("app.routes.images.settings.storage_dir", str(tmp_path)), \
+         patch("app.routes.images._run_protection_task", side_effect=fake_run_task):
+        # Hold semaphore so task remains in 'pending' state across both submissions
+        async with img_routes._protection_semaphore:
+            res1 = await client.post(
+                "/api/images/protect",
+                headers={"Authorization": f"Bearer {test_token}"},
+                files={"files": ("dup_test.jpg", img_bytes, "image/jpeg")},
+            )
+            assert res1.status_code == 202
+            first_id = res1.json()[0]["id"]
+            assert img_routes._pending_jobs_count == 1
+
+            res2 = await client.post(
+                "/api/images/protect",
+                headers={"Authorization": f"Bearer {test_token}"},
+                files={"files": ("dup_test.jpg", img_bytes, "image/jpeg")},
+            )
+            assert res2.status_code == 202
+            assert res2.json()[0]["id"] == first_id
+            assert img_routes._pending_jobs_count == 1
+
+            await asyncio.sleep(0.05)
+
+        assert launched_ids == [first_id]
+        # Clean up pending counter and temp original
+        async with img_routes._queue_lock:
+            img_routes._pending_jobs_count = 0
+        for p in tmp_path.rglob("*_original.*"):
+            p.unlink(missing_ok=True)
