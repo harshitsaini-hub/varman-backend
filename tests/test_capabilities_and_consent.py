@@ -1,4 +1,3 @@
-import asyncio
 import io
 import uuid
 import pytest
@@ -9,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.protected_image import ProtectedImage
 from app.models.user import User
-from app.protection.gpu_probe import set_cached_gpu_available, get_cached_gpu_available
+from app.protection.gpu_probe import set_cached_gpu_available
 
 
 def _create_test_image_bytes() -> io.BytesIO:

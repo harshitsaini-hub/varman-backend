@@ -6,7 +6,6 @@ Validates differentiable JPEG simulation against real Pillow libjpeg.
 
 import io
 import numpy as np
-import pytest
 import torch
 from PIL import Image
 from skimage.metrics import peak_signal_noise_ratio as compute_psnr
@@ -25,7 +24,6 @@ def _pillow_jpeg(img_rgb_uint8: np.ndarray, quality: int) -> np.ndarray:
 
 def test_diff_jpeg_vs_pillow_agreement():
     """Verifies that DiffJPEG outputs agree with Pillow libjpeg at Q50, Q75, Q95."""
-    rng = np.random.default_rng(42)
     # Synthetic face-like gradient patch
     x = np.linspace(50, 200, 112, dtype=np.float32)
     y = np.linspace(60, 210, 112, dtype=np.float32)

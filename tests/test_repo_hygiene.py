@@ -5,7 +5,6 @@ Ensures that no database files, credentials, private keys, bcrypt password hashe
 or unauthorized personal email addresses are ever committed to the repository index.
 """
 
-import os
 import re
 import subprocess
 from pathlib import Path

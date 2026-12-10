@@ -12,15 +12,12 @@ Verifies Phase 3 requirements:
   - Compatibility with existing production behavior
 """
 
-import math
 import numpy as np
 import pytest
 import torch
-import torch.nn as nn
 
 from app.protection.diff_jpeg import DiffJPEG
 from app.protection.surrogate_models import DualSurrogateSuite
-from app.protection.strong_engine import StrongProtectionEngine, get_canonical_face_mask_112
 
 
 @pytest.fixture(scope="module")
