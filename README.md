@@ -8,236 +8,204 @@ app_port: 8000
 pinned: false
 ---
 
-# Varman: Adversarial Facial Privacy Engine
+# Varman: Adversarial Facial Privacy Engine (v4.0)
 
 [![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115.6-009688.svg)](https://fastapi.tiangolo.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Research Status: Closed](https://img.shields.io/badge/Research_Status-Closed_(2026--10--17)-red.svg)]()
+[![Status: Released](https://img.shields.io/badge/Release-v4.0.1-emerald.svg)](docs/VARMAN_4.0_RELEASE_AND_CLOSURE_REPORT.md)
 
-Varman is a research-grade adversarial protection engine designed to safeguard personal facial imagery against unauthorized automated facial recognition (FR). Operating on PyTorch and ONNX Runtime, Varman optimizes adversarial perturbations directly within aligned facial embedding spaces using Expectation-over-Transformations Projected Gradient Descent (EOT-PGD), enabling robustness against downstream JPEG re-encoding.
+**Varman** is an open-source facial privacy engine designed to raise the computational cost of unauthorized facial recognition, automated scraping, and deepfake misuse—without turning the service itself into a biometric database.
 
-> **Research Closure Notice (October 17, 2026):**  
-> The research, benchmarking, and tuning phase of Project Varman is officially **closed**. No further hyperparameter sweeps, surrogate architecture modifications, or PGD iterations are planned. This repository serves as the definitive reference implementation of the Varman 3.0 architecture. For the complete 125-page historical monograph and empirical audit, see [`Varman_Research_History.pdf`](../Varman-research/reports/history_doc/Varman_Research_History.pdf).
-
----
-
-## 1. Scope: Capabilities and Non-Goals
-
-### What Varman Does
-- **EOT-PGD Optimization:** Perturbs facial feature representations in the latent space of deep convolutional recognition backbones (FaceNet, ArcFace) using differentiable color, scale, and affine transformations.
-- **Robustness to Compression:** Employs differentiable DCT-based JPEG approximations during optimization so perturbations survive real-world JPEG recompression across quality factors Q50 to Q95.
-- **Paste-Aware Bounding:** Calculates gradient projections directly on the aligned $112 \times 112$ crop and smoothly composites the adversarial face back into the source canvas using an elliptical alpha mask.
-- **Empirical Protection:** Prevents 1:1 facial verification across standard verification thresholds calibrated at 1% False Accept Rate (FAR), achieving verified protection per configuration under real JPEG compression (Q50–Q90): **F0** achieves ~36.4% to 42.0% 4-model mean (30.4% to 32.9% held-out mean); **F5** achieves ~45.7% to 48.5% 4-model mean (37.5% to 40.3% held-out mean); **F1** achieves ~50.0% to 55.6% 4-model mean (42.1% to 45.2% held-out mean) [M].
-
-### What Varman Does NOT Do
-- **Not Inconspicuous to Humans:** Varman does **not** make faces invisible or imperceptible to human observers. Adversarial grain is perceptible upon scrutiny (mean ratings 1.30 to 2.00 on a 0–2 scale across tested settings).
-- **Not 100% Evasion ("Bulletproof"):** Protection is mathematically bounded. Empirical protection plateaus at approximately 50–56% under the strongest tested perturbation settings ($\varepsilon=8/255$, mask scale 1.30). It does not guarantee evasion against unknown black-box ensembles or multimodal foundation models (e.g., CLIP).
-- **Not Robust to Downscaling:** Adversarial high-frequency patterns are largely destroyed if the image is resized below the native alignment resolution ($112 \times 112$ pixels) or aggressively blurred.
-- **Not In-the-Wild Certified:** Empirical verification is established on LFW front-facing portraits with clean backgrounds; performance on severe multi-person occlusions or extreme yaw angles ($>45^\circ$) is unverified.
+- **Backend Repository:** `https://github.com/harshitsaini-hub/varman-backend`
+- **Frontend Repository:** `https://github.com/harshitsaini-hub/Varman-frontend`
+- **Live Web Client:** `https://varman-frontend.vercel.app`
 
 ---
 
-## 2. Project Evolution: Three Generations
+## 1. Project Objective
 
-| Generation | Era | Optimization Pipeline | Target Models | Protection Rate (1% FAR, JPEG) | Root Outcome / Status |
-|---|---|---|---|---|---|
-| **AMOR 1.0** | May–Jun 2026 | Full-canvas PGD ($512 \times 512$), Caffe detector | PyTorch FaceNet (Inception) | **0.00% [H]** | Recorded in handover notes (original test script not preserved, see GAP-01) as complete evasion failure. |
-| **Varman 2.0** | Jun–Oct 2026 | CPU heuristic noise, frequency DCT, SSIM guards | PyTorch FaceNet | **~0.0% [H]** | Recorded in handover notes (original test script not preserved, see GAP-01) as zero evasion across models. |
-| **Varman 3.0** (`adaptive-strength`) | Oct 2026 | Aligned EOT-PGD ($112 \times 112$), differentiable JPEG, mask composite | FaceNet, ArcFace, SFace, MobileFaceNet | **F0: 36–42%<br>F5: 46–49%<br>F1: 50–56% [M]** | **Empirical Breakthrough:** First verified evasion under JPEG compression. Closed as reference. |
+Personal portraits uploaded to public platforms are routinely scraped to index identities or generate unauthorized deepfakes. Varman addresses this with two core commitments:
 
----
+1. **Practical Computational Friction:** Apply targeted spatial-frequency and adversarial perturbations to facial regions so automated face recognition and alignment pipelines suffer degraded match rates while photos remain visually usable to humans.
+2. **Zero-Retention Privacy:** Unperturbed original photos are deleted from server disk (`os.remove`) as soon as protection completes, fails, times out, or is cancelled. Protected outputs can be sealed client-side with **AES-256-GCM** keys derived strictly inside the user's browser, replacing plaintext server files with encrypted blobs.
 
-## 3. Evaluation Setup & Verification Models
-
-Evaluation follows the standard 1:1 verification paradigm on the Labeled Faces in the Wild (LFW) dataset. All similarity scores use the **Cosine Similarity** metric on $L_2$-normalized embeddings:
-$$\text{sim}(u, v) = \frac{u \cdot v}{\|u\|_2 \|v\|_2} \in [-1.0, +1.0]$$
-A pair is matched as the same identity if $\text{sim}(u, v) \ge \tau$. Adversarial evasion (protection success) is achieved when $\text{sim}(u_{\text{adv}}, v) < \tau$.
-
-Thresholds are strictly calibrated to enforce a **1.00% False Accept Rate (FAR)** against negative pairs:
-
-| Model | Architecture | Backbone / Pre-Training | Input Shape | 1% FAR Threshold ($\tau$) | Role in Evaluation |
-|---|---|---|---|---|---|
-| **FaceNet** | Inception-ResNet-v1 | CASIA-WebFace | $112 \times 112 \times 3$ | **0.3754 [M]** | Optimization Surrogate & Evaluation |
-| **ArcFace** | ResNet-50 (`w600k_r50`) | InsightFace release | $112 \times 112 \times 3$ | **0.1476 [M]** | Optimization Surrogate & Evaluation |
-| **SFace** | SFace / OpenCV Zoo | CASIA-WebFace subset | $112 \times 112 \times 3$ | **0.2920 [M]** | **Held-Out Model** (Never seen during PGD) |
-| **MobileFaceNet** | MobileFaceNet (Lightweight) | CASIA-WebFace | $112 \times 112 \times 3$ | **0.1688 [M]** | **Held-Out Model** (Never seen during PGD) |
+> [!NOTE]
+> **Research & Release Status:** The exploratory research and tuning phase is **closed** (v4.0.0 released Nov 10, 2026; maintenance updates on `main` as v4.0.1). Full benchmark reconciliations and operational reports are archived in [`docs/`](docs/).
 
 ---
 
-## 4. Empirical Tradeoff Results
+## 2. Protection Modes & Capabilities
 
-Summary of multi-quality protection rates (150 LFW pairs) and human conspicuity ratings (10 source groups, 0–2 scale: 0 = None, 1 = Slight, 2 = Clear):
+Varman serves two distinct execution paths depending on server hardware (advertised live at `GET /api/capabilities`):
 
-| Preset / Condition | $\varepsilon$ | Mask Scale | 4-Model Ensemble Protection | Held-Out Models Protection | Human Conspicuity Rating | Mean Face SSIM (Def B) | Recommended Operating Point |
-|---|---|---|---|---|---|---|---|
-| **F0 (Conservative)** | $8/255$ | 1.00 | Q90: 42.03%<br>Q50: 36.39% | Q90: 32.87%<br>Q50: 30.39% | **1.30 / 2.00 [M]**<br>(7 Slight, 3 Clear) | 0.90149 (Q50)<br>0.91583 (Q90) | Lower artifact profile, modest protection. |
-| **F5 (Balanced)** | $8/255$ | 1.15 | **Q90: 47.84%**<br>**Q50: 45.73%** | **Q90: 39.58%**<br>**Q50: 39.23%** | **1.50 / 2.00 [M]**<br>(5 Slight, 5 Clear) | 0.88381 (Q50)<br>0.89538 (Q90) | **Authoritative Recommended Preset.** |
-| **F1 (Aggressive)** | $8/255$ | 1.30 | Q90: 55.59%<br>Q50: 49.95% | Q90: 45.24%<br>Q50: 42.42% | **2.00 / 2.00 [M]**<br>(0 Slight, 10 Clear) | 0.88027 (Q50) | Ceiling protection; obvious grain halos. |
-| **Unprotected Control** | 0 | 0.00 | Q90: 0.35%<br>Q50: 0.35% | Q90: 0.35%<br>Q50: 0.35% | **0.00 / 2.00 [M]**<br>(10 None, 0 Clear) | 0.97089 (Q50) | Baseline control. |
+| Feature | Fast Mode (CPU Default) | Hard Mode — Preset `F5` (CUDA GPU) |
+| :--- | :--- | :--- |
+| **Target Hardware** | Standard CPU (ONNX Runtime + OpenCV) | Dedicated NVIDIA CUDA GPU ($\ge 4\text{ GB}$ VRAM) |
+| **Algorithm** | YuNet 5-point landmark micro-warp + Y-channel $8\times 8$ DCT perturbation + adaptive SSIM guardrail | 25-step paste-aware EOT-PGD over dual surrogates (ArcFace + FaceNet), STE 8-bit rounding, DiffJPEG ($Q \in [50, 95]$), feathered $1.15\times$ mask ($48\times 57$ px) |
+| **Presets** | `Light` (SSIM $\ge 0.95$), `Balanced` ($\ge 0.92$), `Aggressive` ($\ge 0.90$) | `F5` ($\varepsilon = 8/255$, $\alpha = (8/255)/7$, $\mu = 0.90$, $w_{\text{fn}} = 1.0$) |
+| **Typical Latency** | ~0.70 – 1.32 s per image | ~2.11 s per pair (measured on local CUDA GPU) |
+| **Benchmark Scope** | Measured for visual SSIM and JPEG Y-channel persistence; **not** benchmarked for LFW evasion | Empirically benchmarked on 150 LFW genuine pairs under real JPEG Q50 at 1% FAR |
+| **CPU Server Gating** | Always available | Returns `HTTP 409 Conflict` unless `allow_cpu_fallback=true` consent is supplied |
 
-*Note: Differences of 1–2 percentage points across adjacent JPEG qualities (e.g. Q75 vs Q70) fall within empirical sampling noise (~0.7 percentage points per pair per model). Face SSIM (Definition B) is evaluated strictly within the fixed canonical face mask ($\ge 0.10$) on the aligned 112 crop, compared against the uncompressed source.*
-
----
-
-## 5. Recommended Configuration: Preset F5
-
-Preset `F5` provides the optimal balance between facial verification evasion and visual artifacting:
-- **Perturbation Bound ($\varepsilon$):** $8 / 255 \approx 0.03137$
-- **Mask Scale Factor:** `1.15` (covers core facial geometry while feathering into jawline and hairline)
-- **PGD Step Size ($\alpha$):** $(8 / 255) / 7 \approx 0.00448$
-- **Iterations ($N$):** 25 steps
-- **Surrogate Weighting:** $1.0 \times \mathcal{L}_{\text{ArcFace}} + 1.0 \times \mathcal{L}_{\text{FaceNet}}$ ($w_{\text{fn}} = 1.0$)
-- **EOT Transforms:** Online landmark jittering, straight-through 8-bit quantization, differentiable JPEG simulation ($Q \in [50, 95]$).
-
-```python
-from app.protection.paste_aware_engine import PasteAwareProtectionEngine
-from app.protection.protection_engine import ProtectionEngine
-
-# Detect 5-point YuNet landmarks and run Hard Mode (F5) on CUDA GPU
-faces = ProtectionEngine().detect_faces(source_image_bgr)
-engine = PasteAwareProtectionEngine()
-protected_image, meta = engine.protect_image(source_image_bgr, faces)
-```
+### What Varman Does NOT Claim
+- **Not 100% Evasion ("Bulletproof"):** Protection is mathematically bounded. Under real JPEG compression (Q50, 1% FAR), production Hard Mode (`F5`) achieves **43.97%** 4-model mean evasion (**37.47%** on unseen held-out models).
+- **Not Imperceptible Under Close Zoom:** Adversarial micro-texture grain can be visible on scrutiny (10-sample human review of `F5`: 5 *slight*, 5 *clear*; 1.50/2.00 mean conspicuity).
+- **Not Tested Against Commercial Cloud APIs or Aggressive Resizing:** Evaluation used 4 CNN models on LFW ($250\times 250$ px) under baseline JPEG compression. No tests were conducted against AWS Rekognition, Azure Face, Face++, external detectors (MTCNN/RetinaFace), AVIF/WebP/video codecs, or adaptive attackers. Downscaling below $112\times 112$ px or extreme yaw ($>45^\circ$) degrades protection.
 
 ---
 
-## 6. Installation & Quickstart
+## 3. Verified Benchmarks & Test Evidence
+
+### Hard Mode (`F5`) Production vs. Research Parity (150 LFW Pairs @ JPEG Q50, 1% FAR)
+Cosine similarity $\text{sim}(u, v) = \frac{u \cdot v}{\|u\|_2 \|v\|_2} \in [-1, 1]$ calibrated against $N = 1{,}500$ impostor pairs at 1.0% FAR (unprotected control flipped $\le 0.35\%$ across Q50–Q95):
+
+| Model | Role | 1% FAR $\tau$ | Production Flip Rate | Research F5 Reference | Post-Protection Match Rate | Parity $\Delta$ |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **FaceNet (Inception-ResNet-v1)** | Surrogate | `0.3754` | **65.73%** (`94/143`) | 67.83% (`97/143`) | 34.27% | $-2.10\%$ |
+| **ArcFace (`w600k_r50`)** | Surrogate | `0.1476` | **35.21%** (`50/142`) | 36.62% (`52/142`) | 64.79% | $-1.41\%$ |
+| **SFace (OpenCV Zoo)** | Held-Out | `0.2920` | **39.72%** (`56/141`) | 41.84% (`59/141`) | 60.28% | $-2.12\%$ |
+| **MobileFaceNet (ONNX)** | Held-Out | `0.1688` | **35.21%** (`50/142`) | 36.62% (`52/142`) | 64.79% | $-1.41\%$ |
+| **4-Model Mean** | All 4 Models | — | **43.97%** | **45.73%** | **56.03%** | **$-1.76\%$** |
+| **Held-Out Mean** | Unseen Models | — | **37.47%** | **39.23%** | **62.53%** | **$-1.76\%$** |
+
+- **LFW Quality & Speed:** Whole-image SSIM **0.9733**, 1.2× Face SSIM **0.9010**, CUDA latency **2.11 s/pair**.
+- **Deterministic Parity (`test_f5_research_reconciliation.py`):** Cosine similarity **0.999981** ($\ge 0.999$), mean pixel delta **0.00168** ($\le 0.005$), max pixel delta **0.0268** ($\le 0.05$).
+- **CUDA VRAM Profile:** 278.4 MB allocated (296.0 MB reserved) for static weights; peaks at 552.0 MB allocated (666.0 MB reserved) for $2000\times 2000$ context crops.
+- **Queue & Resilience:** Bounded to **1 active worker** (`asyncio.Semaphore(1)`) and **max 5 pending jobs**; verified across 1–100 concurrent clients (`HTTP 429` with `Retry-After: 30` on overflow), cooperative in-flight cancellation, and startup recovery of interrupted jobs.
+
+### Multi-Generation Reference Summary
+
+| Generation | Era | Pipeline | Outcome / Evasion (1% FAR, JPEG) |
+| :--- | :--- | :--- | :--- |
+| **AMOR 1.0** | May–Jun 2026 | Full-canvas $512\times 512$ PGD, Caffe detector | `0.00%` (historical baseline) |
+| **Varman 2.0** | Jun–Oct 2026 | CPU heuristic noise, Y-DCT, SSIM guard | `~0.0%` evasion (no adversarial surrogate evasion) |
+| **Varman 3.0 / 4.0** | Oct–Dec 2026 | Paste-aware $112\times 112$ EOT-PGD, DiffJPEG, elliptical composite + Fast CPU fallback | **F0:** 36–42% · **F5:** 43.97% (prod) / 45.73% (research) · **F1:** 50–56% |
+
+---
+
+## 4. Setup & Running Instructions
 
 ### Prerequisites
-- Python 3.11+
-- CUDA-capable GPU (recommended for PGD optimization, fallback to CPU supported)
-- Windows / Linux OS
+- **Python:** 3.11 (`>=3.11,<3.12`)
+- **Database:** SQLite (default, zero setup), MySQL 8+, or PostgreSQL 15+
+- **Optional GPU:** NVIDIA CUDA 12.1+ driver & PyTorch CUDA build (only required for Hard Mode `F5`; CPU-only Fast Mode works out of the box)
 
-### Setup Environment
+### 1. Clone & Install Dependencies
+
 ```bash
-# Clone the repository
-git clone https://github.com/<org>/Varman-backend.git
-cd Varman-backend
+git clone https://github.com/harshitsaini-hub/varman-backend.git
+cd varman-backend
 
-# Create and activate virtual environment
 python -m venv .venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
+# Linux / macOS:
+source .venv/bin/activate
+# Windows PowerShell:
+# .\.venv\Scripts\Activate.ps1
 
-# Install dependencies
+pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-### Running the API Server
+For **Hard Mode (Server GPU)**, install CUDA-enabled PyTorch before or over `requirements.txt` and ensure surrogate weights are present (e.g., `~/.cache/varman/arcface_r50_backbone.pth`):
+
 ```bash
-uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
-API Documentation will be available at `http://localhost:8000/docs`.
-
-> [!IMPORTANT]
-> **Deployment Note:**
-> - **Default API Engine:** On CPU-only hosts, `/api/images/protect` defaults to Fast Mode (`"Balanced"`, `warp_scale=0.015`, `dct_strength=10.0`). On GPU hosts, `/api/capabilities` advertises Hard Mode (`"F5"`).
-> - **Hard GPU Mode & F5 Preset:** Hard Mode (`mode="hard"`, `preset_name="F5"`) executes iterative EOT-PGD (`PasteAwareProtectionEngine`) and requires a CUDA-capable GPU (`torch.cuda.is_available()`) along with locally cached surrogate weights (`~/.cache/varman/arcface_r50_backbone.pth`).
-> - **Server-Enforced 409 Consent:** Requesting `mode="hard"` with `preset_name="F5"` on a CPU-only server returns `HTTP 409 Conflict` unless `allow_cpu_fallback=true` is explicitly supplied.
-
-> [!NOTE]
-> **Security & Privacy Note:**
-> Contributors and operators must adhere to the repository security standards outlined in [`docs/SECURITY_AND_PRIVACY_RULES.md`](docs/SECURITY_AND_PRIVACY_RULES.md). Never commit passwords, database files, salts, or personal emails. Pre-push repository hygiene tests can be verified via `pytest tests/test_repo_hygiene.py`.
-
-### Running Verification Tests
-All unit and regression tests should be executed with a hard timeout to prevent hanging:
-```bash
-pytest --maxfail=1 --timeout=60 tests/
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
 ```
 
+### 2. Configure Environment (`.env`)
+
+Copy `.env.example` to `.env` in `Varman-backend/` (`app/config.py` resolves `.env` relative to the backend root directory):
+
+```bash
+cp .env.example .env
+```
+
+Key settings in `.env`:
+
+| Variable | Purpose | Example / Notes |
+| :--- | :--- | :--- |
+| `JWT_SECRET` | Signs JWTs and keys OTP HMAC-SHA256 hashes | Set a long random secret before production |
+| `DATABASE_URL` | Async SQLAlchemy connection string | `sqlite+aiosqlite:///./varman.db`, `mysql+aiomysql://user:pass@localhost:3306/varman_db`, or `postgresql+asyncpg://...` |
+| `STORAGE_DIR` | Directory for temporary uploads & sealed vaults | `./storage` |
+| `CORS_ORIGINS` | Comma-separated allowed frontend origins | `http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000` |
+| `DEVICE` | Runtime compute mode | `cpu` or `cuda` |
+| `EMAIL_PROVIDER` | Password-reset email transport | `brevo` (HTTPS port 443 — required on Hugging Face Spaces) or `smtp` |
+| `BREVO_API_KEY` / `EMAIL_FROM` | Brevo transactional API credentials | Required when `EMAIL_PROVIDER=brevo` |
+| `REVEAL_UNREGISTERED_EMAIL` | Anti-enumeration flag on forgot-password | `false` in production (Dockerfile default), `true` for local testing |
+| `VARMAN_ADMIN_EMAIL` / `VARMAN_ADMIN_PASSWORD` | Optional startup operator seeding | Leave blank if users self-register via `/api/auth/register` |
+
+### 3. Start the Backend Server
+
+Always run with **`--workers 1`** so the single-process `asyncio.Semaphore(1)` bounded protection queue and in-memory cancellation events stay consistent:
+
+```bash
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+- Interactive Swagger API docs: `http://127.0.0.1:8000/docs`
+- Health check: `http://127.0.0.1:8000/health`
+
+### 4. Run Automated Tests & Hygiene Checks
+
+Tests run against an isolated in-memory SQLite database (`tests/conftest.py`):
+
+```bash
+# Run full test suite (82 tests collected across auth, images, queue, cancellation, consent, engine)
+pytest -q
+
+# Run repository secret & credential hygiene check (required before any push)
+pytest tests/test_repo_hygiene.py -q
+```
 
 ---
 
-## 7. Technology Stack
+## 5. API Overview & Privacy Architecture
 
-Built strictly from verified repository configurations, package manifests (`requirements.txt`, `package.json`), and Docker deployment definitions:
+### Core Endpoints
 
-### Frontend Client & Zero-Knowledge Vault
-- **Framework & Runtime:** React 19 (`react`, `react-dom`) with modern Functional Components & Hooks.
-- **Build Tooling:** Vite 8 (`@vitejs/plugin-react`) with fast ESM HMR and tree-shaken rollups.
-- **Client Routing:** React Router 7 (`react-router-dom`) with guarded private routes.
-- **Styling & Motion:** Tailwind CSS, Lucide React icons (`lucide-react`), and interactive WebGL canvas shaders (`ogl`).
-- **Client-Side Cryptography:** Web Crypto API (`window.crypto.subtle`):
-  - PBKDF2 (SHA-256, 600,000 iterations) derives an ephemeral 256-bit symmetric encryption key from the user's password and persistent `vault_salt`.
-  - AES-256-GCM authenticated encryption and decryption for local media protection.
-- **Storage & State:**
-  - `sessionStorage`: Ephemeral CryptoKey retention across tab reloads (keys never touch disk or backend).
-  - IndexedDB: Local encrypted vault storage caching encrypted ciphertext blobs.
-- **API Communication:** Axios (`axios`) with request interceptors for JWT Bearer token injection and response interceptors for graceful 401 session recovery.
-- **Feedback & Notifications:** React Hot Toast (`react-hot-toast`).
+| Group | Endpoint | Description |
+| :--- | :--- | :--- |
+| **System** | `GET /`, `GET /health`, `GET /api/capabilities` | Liveness and cached GPU/CPU mode capabilities (`modes_supported`, `presets`, `max_queue_depth`) |
+| **Auth** | `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`, `DELETE /api/auth/terminate-account` | Normalized lowercase email auth, off-event-loop bcrypt (`asyncio.to_thread`), JWT issuance, vault salt, full account wipe |
+| **Recovery** | `POST /api/auth/forgot-password/request`, `/verify-otp`, `/reset` | Rate-limited (60s cooldown, 3/email/hr, 10/IP/hr), constant-time HMAC-SHA256 OTP check with 5-attempt lockout |
+| **Images** | `POST /api/images/protect`, `GET /api/images/status/{id}`, `POST /api/images/cancel/{id}`, `GET /api/images/list`, `GET /api/images/download/{id}`, `POST /api/images/{id}/vault`, `DELETE /api/images/{id}`, `DELETE /api/images/purge-all` | Bounded async protection queue, cooperative PGD cancellation, zero-knowledge vault sealing, user-scoped cleanup |
+| **Analytics** | `GET /api/analytics/summary` | Per-user processed counts, SSIM/PSNR averages, processing duration, and storage stats |
 
-### Backend Service Architecture
-- **Web Framework:** FastAPI 0.115.6 with ASGI runner Uvicorn 0.34.0.
-- **Database & Async ORM:** SQLAlchemy 2.0 (AsyncIO engine) with cross-backend support:
-  - SQLite via `aiosqlite` (default local & container-ephemeral storage)
-  - PostgreSQL via `asyncpg` (recommended production persistent storage)
-  - Automatic declarative table bootstrap on startup via `Base.metadata.create_all`.
-- **Authentication & Security:**
-  - OAuth2 Password Bearer flow.
-  - JWT Access & Refresh Tokens (`python-jose` with cryptography backend).
-  - Password Hashing: Passlib with Bcrypt (`bcrypt==3.2.2`).
-  - OTP Verification: Constant-time comparison (`hmac.compare_digest`) of HMAC-SHA256 OTP hashes.
-- **Email Delivery:** HTTPS transactional email delivery via Brevo API (`POST https://api.brevo.com/v3/smtp/email` over TLS port 443 using `httpx`) alongside fallback SMTP relay (`smtplib` over STARTTLS/SSL). The Brevo HTTPS provider is required on hosting platforms like Hugging Face Spaces where outbound SMTP ports (25, 465, 587) are network-blocked.
-- **Configuration & Validation:** Pydantic Settings 2.7.0, `python-dotenv`, `email-validator`.
-- **Image Processing & Vision:** OpenCV (`cv2`), Pillow (PIL), NumPy, SciPy, imagehash.
-
-### Adversarial ML & Protection Engine
-- **Deep Learning Framework:** PyTorch 2.2+ (CPU-optimized build in Docker, CUDA supported).
-- **Optimization Algorithm:** Expectation-over-Transformations Projected Gradient Descent (EOT-PGD).
-- **Differentiable JPEG Simulation:** PyTorch 8x8 block Discrete Cosine Transform (DCT) & Inverse DCT with differentiable quantization matrices (Q50–Q95).
-- **Surrogate Vision Models:**
-  - FaceNet: `InceptionResnetV1` (CASIA-WebFace pretrained via `facenet-pytorch`).
-  - ArcFace: `ResNet-50` (`w600k_r50` backbone via ONNX Runtime 1.18+).
-  - MobileFaceNet & SFace: Held-out evaluation backbones.
-- **Face Localization & Alignment:** YuNet ONNX 5-point landmark detection (`weights/face_detection_yunet_2023mar.onnx`) with partial affine alignment (`app/protection/face_aligner.py`) to canonical $112 \times 112$ geometry.
-- **Compositing:** Smooth elliptical feathering and paste-aware gradient masking.
-- **Evaluation Metrics:** Scikit-learn, Scikit-image (SSIM Definition B, PSNR).
-
-### Deployment & Cloud Infrastructure
-- **Containerization:** Docker with `python:3.10-slim` base, non-root write permissions on `/code`, and PyTorch CPU-only wheels for lean image sizes.
-- **Cloud Hosting:** Hugging Face Spaces (Docker SDK), serving Uvicorn on `0.0.0.0:8000`.
-- **Persistence Model:** Containers run statelessly on free-tier compute. SQLite databases are ephemeral unless mounted to persistent storage or configured with an external managed PostgreSQL database URL (`DATABASE_URL`).
+### Privacy & Security Guarantees
+- **Original Photo Auto-Deletion:** Uploaded originals are validated via extension allow-list (`.jpg`, `.jpeg`, `.png`, `.webp`), Pillow `Image.verify()`, 15 MB cap, and 4,096 px / 16.7 MP bounds (`app/uploads.py`), then immediately deleted (`os.remove` + `original_path = None`) upon completion, failure, timeout, or cancellation (`app/routes/images.py`).
+- **Zero-Knowledge Vault Sealing:** The frontend derives an AES-256-GCM key locally using PBKDF2 (600,000 SHA-256 iterations) + `vault_salt`, encrypts the protected output in-browser, and uploads the ciphertext to `POST /api/images/{id}/vault`, which deletes the server's plaintext PNG copy. *(Note: Resetting a forgotten password changes the derived key, making previously sealed vault files unreadable unless the old password is known.)*
+- **Anti-Enumeration:** Unauthorized image status/download/cancel/delete lookups return `HTTP 404` instead of `403`. Never commit `.env`, `*.db`, password hashes, API keys, or personal emails (enforced by `tests/test_repo_hygiene.py` and [`docs/SECURITY_AND_PRIVACY_RULES.md`](docs/SECURITY_AND_PRIVACY_RULES.md)).
 
 ---
 
-## 8. Authentication & Password Recovery Workflow
+## 6. Repository Structure & Documentation
 
-Varman provides self-contained authentication and an encrypted password reset pipeline:
+```text
+Varman-backend/
+├── app/
+│   ├── auth/                # OAuth2/JWT auth, normalized email lookup, Brevo/SMTP OTP mailer
+│   ├── models/              # User, ProtectedImage, PasswordResetOTP SQLAlchemy 2.0 models
+│   ├── protection/          # Fast Mode (YuNet + Y-DCT) & Hard Mode (PasteAwareProtectionEngine)
+│   ├── routes/              # Image queue/vault/cancellation & analytics endpoints
+│   ├── config.py            # CWD-independent Pydantic settings loader
+│   ├── database.py          # Async SQLAlchemy engine (SQLite / MySQL / PostgreSQL) & startup seeding
+│   ├── main.py              # FastAPI app factory, lifespan recovery, validation handlers
+│   └── uploads.py           # Streamed upload validation & decompression-bomb guards
+├── benchmarks/              # Evaluation harnesses & saved JSON/CSV benchmark results
+├── docs/                    # Architecture, security, operations, and release reports
+├── tests/                   # Automated pytest suite (82 tests)
+├── Dockerfile               # CPU-only production container definition
+├── .env.example             # Environment variable template
+└── requirements.txt         # Python dependencies
+```
 
-1. **Atomic Registration (`POST /api/auth/register`):**
-   - Atomically registers the user, generates a unique 64-character hexadecimal `vault_salt`, hashes the password with bcrypt, and returns an access token and `vault_salt` with `201 Created`.
-   - Prevents duplicate registration with `409 Conflict`.
-2. **Forgot Password OTP Request (`POST /api/auth/forgot-password/request`):**
-   - Generates a cryptographically secure 6-digit one-time password via `secrets.randbelow(1000000)`.
-   - Hashes the OTP using HMAC-SHA256 keyed with `JWT_SECRET` before persisting to `password_reset_otps` (raw OTP is never stored).
-   - Enforces a 60-second cooldown, 3 requests/hour limit per email, and 10 requests/hour limit per IP address (derived from the first value in `X-Forwarded-For` when behind a reverse proxy).
-   - If SMTP is unconfigured in production (or without explicit dev flags), returns `503 Service Unavailable` with `detail="Email service not configured"` and never prints the OTP.
-   - Dispatches reset instructions via Brevo HTTPS API (`EMAIL_PROVIDER=brevo`) or standard SMTP relay, falling back to `503 Service Unavailable` with `detail="Email service not configured"` if unconfigured. Using Brevo over HTTPS is required on Hugging Face Spaces where outbound SMTP traffic is blocked.
-   - For technical schema details and error codes, see [`docs/FORGOT_PASSWORD_API.md`](docs/FORGOT_PASSWORD_API.md).
-3. **Password Reset (`POST /api/auth/forgot-password/reset`):**
-   - Compares the submitted OTP using constant-time `hmac.compare_digest`.
-   - Locks out after 5 consecutive failed attempts to thwart brute-force attacks.
-   - Preserves `vault_salt` so user identity remains intact.
-   - **Important Vault Notice:** Because vault media is encrypted on the client side using keys derived from the user's password, resetting the account password means previously encrypted vault images cannot be decrypted unless the previous password is known.
-
----
-
-## 9. Known Limitations & Research Boundary
-
-1. **Human Evaluation Sample Size:** Visual conspicuity ratings are based on 10 standardized source-image groups evaluated by a single expert evaluator under consistent display conditions.
-2. **SSIM Decoupling:** Structural Similarity (SSIM Definition B: fixed canonical face mask $\ge 0.10$ on the aligned 112 crop, compared against the uncompressed source) does not strictly track human visibility rankings. For example, F0 exhibits higher SSIM than F5 (0.901 vs 0.884), yet both can exhibit clearly perceptible patterns depending on individual skin texture.
-3. **Smooth-Skin Hypothesis:** Qualitative inspection indicates that subjects with smooth, untextured skin reveal high-frequency adversarial noise more prominently than subjects with textured skin, facial hair, or complex backgrounds. This remains an unvalidated observational hypothesis.
-4. **Compression Scope:** Validation was conducted exclusively under standard baseline JPEG compression (Q50–Q95). Behavioral characteristics under modern codecs (AVIF, WebP) or video compression (H.264/HEVC) have not been evaluated.
-5. **Training Lineage of Evaluated Models:** `w600k_r50` (ArcFace) and `w600k_mbf` (MobileFaceNet) appear to share an upstream training lineage within the InsightFace release family [H]. Held-out denotes that the model was unseen during PGD and has a different architecture, not that it was trained on independent data.
-
----
-
-## 10. Historical Documentation
-
-For exhaustive technical background, failure analyses, mathematical formulations, and reproduction logs, consult the companion research monograph:
-- **Full History Document (125 Pages):** [`Varman_Research_History.pdf`](docs/Varman_Research_History.pdf)
-- **Markdown Source:** [`Varman_Research_History.md`](../Varman-research/reports/history_doc/Varman_Research_History.md)
-- **Untraceable Gaps Register:** [`GAPS.md`](../Varman-research/reports/history_doc/GAPS.md)
-- **Source Audit:** [`SOURCE_INVENTORY.md`](../Varman-research/reports/history_doc/SOURCE_INVENTORY.md)
-
----
-*Varman Research Project • 2026 • Reference Archive*
+### Key Reference Documents
+- **Release & Parity Report:** [`docs/VARMAN_4.0_RELEASE_AND_CLOSURE_REPORT.md`](docs/VARMAN_4.0_RELEASE_AND_CLOSURE_REPORT.md)
+- **Research Closure & Limitations:** [`docs/VARMAN_RESEARCH_CLOSURE_AND_LIMITATIONS.md`](docs/VARMAN_RESEARCH_CLOSURE_AND_LIMITATIONS.md)
+- **Operations & Deployment Runbook:** [`docs/VARMAN_RUNBOOK_AND_OPERATIONS.md`](docs/VARMAN_RUNBOOK_AND_OPERATIONS.md)
+- **Load & Failure-Injection Report:** [`docs/VARMAN_LOAD_AND_FAILURE_INJECTION_REPORT.md`](docs/VARMAN_LOAD_AND_FAILURE_INJECTION_REPORT.md)
+- **Security & Privacy Architecture Review:** [`docs/VARMAN_SECURITY_AND_PRIVACY_REVIEW.md`](docs/VARMAN_SECURITY_AND_PRIVACY_REVIEW.md)
+- **Forgot-Password API Spec:** [`docs/FORGOT_PASSWORD_API.md`](docs/FORGOT_PASSWORD_API.md)
+- **Contributor Security Rules:** [`docs/SECURITY_AND_PRIVACY_RULES.md`](docs/SECURITY_AND_PRIVACY_RULES.md)
+- **Full Research Monograph (PDF):** [`docs/Varman_Research_History.pdf`](docs/Varman_Research_History.pdf)
