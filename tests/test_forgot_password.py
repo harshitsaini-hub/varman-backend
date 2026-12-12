@@ -921,5 +921,194 @@ async def test_account_enumeration_protection_when_disclosure_enabled(
         settings.reveal_unregistered_email = orig_reveal
 
 
+@pytest.mark.asyncio
+async def test_new_otp_request_invalidates_prior_unused_otps_and_rollback_preserves(
+    client: AsyncClient, test_user: User, db: AsyncSession
+):
+    """Requesting a fresh OTP retires prior unconsumed codes; mailer 503 rolls back cleanly."""
+    from fastapi import HTTPException
+
+    user_id = test_user.id
+    user_email = test_user.email
+    sent_codes = []
+
+    def mock_send(to_email, otp):
+        sent_codes.append(otp)
+
+    with patch("app.auth.router.secrets.randbelow", side_effect=[111222, 222333, 333444]):
+        with patch("app.auth.mailer.send_password_reset_email", side_effect=mock_send):
+            res1 = await client.post(
+                "/api/auth/forgot-password/request",
+                json={"email": user_email},
+            )
+            assert res1.status_code == 200
+
+        first_otp = sent_codes[0]
+        assert first_otp == "111222"
+
+        # Age first OTP past the 60s resend cooldown
+        stmt = select(PasswordResetOTP).where(PasswordResetOTP.user_id == user_id)
+        rec1 = (await db.execute(stmt)).scalars().first()
+        rec1.created_at = datetime.now(timezone.utc) - timedelta(seconds=65)
+        await db.commit()
+
+        # If resend email fails with 503, transaction rolls back and preserves the first OTP!
+        with patch(
+            "app.auth.mailer.send_password_reset_email",
+            side_effect=HTTPException(status_code=503, detail="Failed to send email"),
+        ):
+            res_fail = await client.post(
+                "/api/auth/forgot-password/request",
+                json={"email": user_email},
+            )
+            assert res_fail.status_code == 503
+
+        rec1 = (await db.execute(stmt)).scalars().first()
+        assert rec1 is not None
+        assert rec1.used_at is None
+
+        res_still_valid = await client.post(
+            "/api/auth/forgot-password/verify-otp",
+            json={"email": user_email, "otp": first_otp},
+        )
+        assert res_still_valid.status_code == 200
+
+        # Successful resend retires first_otp and activates second_otp
+        with patch("app.auth.mailer.send_password_reset_email", side_effect=mock_send):
+            res2 = await client.post(
+                "/api/auth/forgot-password/request",
+                json={"email": user_email},
+            )
+            assert res2.status_code == 200
+
+    second_otp = sent_codes[1]
+    assert second_otp == "333444"
+
+    await db.refresh(rec1)
+    assert rec1.used_at is not None
+
+    # Old OTP is rejected on both /verify-otp and /reset
+    res_old_verify = await client.post(
+        "/api/auth/forgot-password/verify-otp",
+        json={"email": user_email, "otp": first_otp},
+    )
+    assert res_old_verify.status_code == 400
+
+    res_old_reset = await client.post(
+        "/api/auth/forgot-password/reset",
+        json={
+            "email": user_email,
+            "otp": first_otp,
+            "new_password": "newValidPassword2026!",
+        },
+    )
+    assert res_old_reset.status_code == 400
+
+    # New OTP works end-to-end (including whitespace trimming and case-insensitive email)
+    res_new_verify = await client.post(
+        "/api/auth/forgot-password/verify-otp",
+        json={"email": f"  {user_email.upper()}  ", "otp": f" {second_otp} "},
+    )
+    assert res_new_verify.status_code == 200
+
+    res_new_reset = await client.post(
+        "/api/auth/forgot-password/reset",
+        json={
+            "email": user_email.upper(),
+            "otp": f" {second_otp} ",
+            "new_password": "newValidPassword2026!",
+        },
+    )
+    assert res_new_reset.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_otp_schema_rejects_non_numeric_and_invalid_lengths(
+    client: AsyncClient, test_user: User
+):
+    """Verify /verify-otp and /reset reject non-6-digit OTPs with HTTP 422 without leaking values."""
+    bad_codes = ["abcdef", "12345", "1234567", "12 345", "12345!"]
+    for bad_otp in bad_codes:
+        res_v = await client.post(
+            "/api/auth/forgot-password/verify-otp",
+            json={"email": test_user.email, "otp": bad_otp},
+        )
+        assert res_v.status_code == 422
+        assert bad_otp not in res_v.text
+
+        res_r = await client.post(
+            "/api/auth/forgot-password/reset",
+            json={
+                "email": test_user.email,
+                "otp": bad_otp,
+                "new_password": "validPassword123",
+            },
+        )
+        assert res_r.status_code == 422
+        assert bad_otp not in res_r.text
+
+
+@pytest.mark.asyncio
+async def test_brevo_error_logs_sanitized_code_and_smtp_ssl_465(test_user: User, caplog):
+    """Brevo failure logs safe error code without leaking secrets; SMTP port 465 uses SMTP_SSL."""
+    from fastapi import HTTPException
+    from app.auth import mailer
+
+    orig_provider = settings.email_provider
+    orig_key = settings.brevo_api_key
+    orig_from = settings.email_from
+    orig_smtp_host = settings.smtp_host
+    orig_smtp_port = settings.smtp_port
+    orig_smtp_user = settings.smtp_user
+    orig_smtp_pass = settings.smtp_password
+
+    test_key = "secret-brevo-key-999"
+    test_otp = "654321"
+    try:
+        settings.email_provider = "brevo"
+        settings.brevo_api_key = test_key
+        settings.email_from = "mailer@varman.ai"
+
+        caplog.clear()
+        caplog.set_level(logging.WARNING)
+        err_resp = httpx.Response(
+            401,
+            json={"code": "unauthorized", "message": f"bad key {test_key} for {test_user.email}"},
+        )
+        with patch("httpx.Client.post", return_value=err_resp):
+            with pytest.raises(HTTPException) as exc:
+                await mailer.send_password_reset_email_async(test_user.email, test_otp)
+            assert exc.value.status_code == 503
+            assert exc.value.detail == "Failed to send email"
+
+        assert "status=401 code=unauthorized" in caplog.text
+        assert test_key not in caplog.text
+        assert test_otp not in caplog.text
+        assert test_user.email not in caplog.text
+
+        # Test SMTP port 465 uses SMTP_SSL
+        settings.email_provider = ""
+        settings.brevo_api_key = ""
+        settings.smtp_host = "smtp.varman.ai"
+        settings.smtp_port = 465
+        settings.smtp_user = "mailer@varman.ai"
+        settings.smtp_password = "app-password-secret"
+
+        with patch("smtplib.SMTP_SSL") as mock_ssl:
+            server = mock_ssl.return_value.__enter__.return_value
+            await mailer.send_password_reset_email_async(test_user.email, test_otp)
+            mock_ssl.assert_called_once_with("smtp.varman.ai", 465, timeout=10)
+            server.login.assert_called_once_with("mailer@varman.ai", "app-password-secret")
+            server.send_message.assert_called_once()
+    finally:
+        settings.email_provider = orig_provider
+        settings.brevo_api_key = orig_key
+        settings.email_from = orig_from
+        settings.smtp_host = orig_smtp_host
+        settings.smtp_port = orig_smtp_port
+        settings.smtp_user = orig_smtp_user
+        settings.smtp_password = orig_smtp_pass
+
+
 
 

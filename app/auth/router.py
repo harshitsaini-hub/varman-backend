@@ -8,7 +8,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -225,6 +225,17 @@ async def request_password_reset(
             )
         return {"message": "If an account exists for this email, a password reset code has been sent."}
 
+    # Retire any prior unused OTPs for this user within the same transaction
+    # so only the newly sent code can be used once email delivery succeeds.
+    await db.execute(
+        update(PasswordResetOTP)
+        .where(
+            PasswordResetOTP.user_id == user.id,
+            PasswordResetOTP.used_at.is_(None),
+        )
+        .values(used_at=now_utc)
+    )
+
     # ── OTP Generation & HMAC Storage ────────────────────────────────────
     otp = f"{secrets.randbelow(1_000_000):06d}"
     otp_hash = _compute_otp_hash(otp)
@@ -242,7 +253,7 @@ async def request_password_reset(
 
     # ── Send Email ───────────────────────────────────────────────────────
     try:
-        mailer.send_password_reset_email(user.email, otp)
+        await mailer.send_password_reset_email_async(user.email, otp)
     except Exception:
         await db.rollback()
         raise
@@ -254,28 +265,24 @@ async def request_password_reset(
 NORMALIZED_OTP_ERROR = "Invalid or expired password reset code. Please request a new code."
 
 
-@router.post("/forgot-password/verify-otp", response_model=schemas.MessageResponse)
-async def verify_otp(
-    payload: schemas.VerifyOTPRequest,
-    db: AsyncSession = Depends(get_db)
-):
-    """Verify that the 6-digit OTP entered matches the active code sent to the email holder."""
-    # Find user
-    user = await _find_user_by_email(db, payload.email)
+async def _validate_active_otp(
+    db: AsyncSession, email: str, otp: str
+) -> tuple[User, PasswordResetOTP, datetime]:
+    """Validate an active 6-digit OTP against lockout, expiration, and HMAC digest."""
+    user = await _find_user_by_email(db, email)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=NORMALIZED_OTP_ERROR,
         )
 
-    # Find latest active OTP for user
     stmt_otp = (
         select(PasswordResetOTP)
         .where(
             PasswordResetOTP.user_id == user.id,
             PasswordResetOTP.used_at.is_(None),
         )
-        .order_by(PasswordResetOTP.created_at.desc())
+        .order_by(PasswordResetOTP.created_at.desc(), PasswordResetOTP.id.desc())
     )
     otp_record = (await db.execute(stmt_otp)).scalars().first()
     if not otp_record:
@@ -310,7 +317,7 @@ async def verify_otp(
         )
 
     # Constant-time HMAC comparison
-    candidate_hash = _compute_otp_hash(payload.otp)
+    candidate_hash = _compute_otp_hash(otp)
     if not hmac.compare_digest(otp_record.otp_hash, candidate_hash):
         otp_record.attempts += 1
         await db.commit()
@@ -330,6 +337,16 @@ async def verify_otp(
             detail=NORMALIZED_OTP_ERROR,
         )
 
+    return user, otp_record, now_utc
+
+
+@router.post("/forgot-password/verify-otp", response_model=schemas.MessageResponse)
+async def verify_otp(
+    payload: schemas.VerifyOTPRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """Verify that the 6-digit OTP entered matches the active code sent to the email holder."""
+    await _validate_active_otp(db, payload.email, payload.otp)
     return {"message": "Verification code confirmed successfully."}
 
 
@@ -339,79 +356,18 @@ async def reset_password(
     db: AsyncSession = Depends(get_db)
 ):
     """Verify 6-digit OTP and reset account password."""
-    # Find user
-    user = await _find_user_by_email(db, payload.email)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=NORMALIZED_OTP_ERROR,
-        )
+    user, _, now_utc = await _validate_active_otp(db, payload.email, payload.otp)
 
-    # Find latest active OTP for user
-    stmt_otp = (
-        select(PasswordResetOTP)
+    # Successful validation: update password & invalidate open OTPs for this user
+    user.hashed_password = await security.get_password_hash_async(payload.new_password)
+    await db.execute(
+        update(PasswordResetOTP)
         .where(
             PasswordResetOTP.user_id == user.id,
             PasswordResetOTP.used_at.is_(None),
         )
-        .order_by(PasswordResetOTP.created_at.desc())
+        .values(used_at=now_utc)
     )
-    otp_record = (await db.execute(stmt_otp)).scalars().first()
-    if not otp_record:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=NORMALIZED_OTP_ERROR,
-        )
-
-    # Check lock (>= 5 failed attempts)
-    if otp_record.attempts >= 5:
-        if settings.reveal_unregistered_email:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Too many failed attempts. This code has been invalidated. Please request a new code.",
-            )
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=NORMALIZED_OTP_ERROR,
-        )
-
-    # Check expiration
-    now_utc = datetime.now(timezone.utc)
-    if _ensure_utc(otp_record.expires_at) < now_utc:
-        if settings.reveal_unregistered_email:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Password reset code has expired. Please request a new code.",
-            )
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=NORMALIZED_OTP_ERROR,
-        )
-
-    # Constant-time HMAC comparison
-    candidate_hash = _compute_otp_hash(payload.otp)
-    if not hmac.compare_digest(otp_record.otp_hash, candidate_hash):
-        otp_record.attempts += 1
-        await db.commit()
-        if settings.reveal_unregistered_email:
-            if otp_record.attempts >= 5:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Too many failed attempts. This code has been invalidated. Please request a new code.",
-                )
-            remaining = 5 - otp_record.attempts
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid password reset code. {remaining} attempt(s) remaining.",
-            )
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=NORMALIZED_OTP_ERROR,
-        )
-
-    # Successful validation: update password & mark OTP used
-    user.hashed_password = await security.get_password_hash_async(payload.new_password)
-    otp_record.used_at = now_utc
     await db.commit()
 
     return {"message": "Password has been reset successfully. You can now log in with your new password."}

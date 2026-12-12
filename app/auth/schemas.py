@@ -1,5 +1,5 @@
 import uuid
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 class UserBase(BaseModel):
     email: EmailStr
@@ -35,14 +35,24 @@ class ForgotPasswordRequest(BaseModel):
     email: EmailStr
 
 
-class VerifyOTPRequest(BaseModel):
+class _OTPCodeMixin(BaseModel):
     email: EmailStr
-    otp: str = Field(min_length=6, max_length=6)
+    otp: str = Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
+
+    @field_validator("otp", mode="before")
+    @classmethod
+    def _strip_otp(cls, value: object) -> object:
+        """Trim accidental surrounding whitespace on pasted 6-digit verification codes."""
+        if isinstance(value, str):
+            return value.strip()
+        return value
 
 
-class ResetPasswordRequest(BaseModel):
-    email: EmailStr
-    otp: str = Field(min_length=6, max_length=6)
+class VerifyOTPRequest(_OTPCodeMixin):
+    pass
+
+
+class ResetPasswordRequest(_OTPCodeMixin):
     new_password: str = Field(min_length=8, max_length=72)
 
 
